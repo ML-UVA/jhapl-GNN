@@ -85,8 +85,17 @@ The pipeline dynamically adapts to the provided data. If continuous edge weights
 ### 1. The Custom MLP Decoder
 Our architecture utilizes a custom Multi-Layer Perceptron (MLP) decoder rather than a standard dot-product decoder to fully leverage continuous physical data. While standard graph decoders utilize edge weights during message passing, they remain "blind" to that explicit data during the final prediction step. Our MLP decoder solves this by directly concatenating the learned morphological embeddings of the source and destination nodes with the raw continuous edge weight (when provided). This explicitly fuses learned neural morphology with the physical reality of the connection, ensuring optimal utilization of mesh-intersection data.
 
-### 2. Spatial Geographic Masking
-Unlike standard random node/edge splits, this pipeline utilizes spatial geographic masking to ensure that training and testing sets represent distinct, biologically dense, and physically separated regions of the brain volume. This guarantees the model learns universal biological morphological rules rather than memorizing local spatial neighborhoods (spatial leakage).
+### 2. Leak-Free Spatial Split
+`data/spatial_split.py` cuts the volume into `num_blocks` slabs of equal neuron count along its longest axis. `test_block` is test, `val_block` is validation, the rest is train. Neurons within `buffer_nm / 2` of a boundary between two roles are dropped, so neurons in different splits have centroids at least `buffer_nm` apart. Synapses are deduplicated by unordered pair, and features are normalized with train neurons only. Every guarantee is asserted before anything is saved.
+
+* `python -m synapse_gnn --split_only --config <config>` builds the split from existing files. `--eval_only` re-evaluates a saved checkpoint.
+* `config.json` runs the 150-neuron demo (a smoke test, its metrics mean nothing). `config_full.json` runs the full volume.
+* Existing splits, models and metrics are never overwritten. Point `paths` at a new folder for a new run.
+* The candidate graph links neurons with somas within 100 um (`CANDIDATE_RADIUS_NM`). `spatial_threshold_nm` does not change it.
+
+Validation picks the checkpoint, and test is scored once. `evaluation/all_candidates.py` scores every candidate pair at the real synapse rate, in two folds so that no pair is scored while it is a message edge, and takes the max over both directions.
+
+Earlier results in this README and in `evals_*` come from the old nearest-neighbour split. In `cache_PT_Pipeline_EUC`, where it was measured, every test neuron was also in train and test picked the checkpoint, so do not compare those numbers directly with new ones.
 
 ### 3. Terabyte-Scale Memory Mitigation
 The pipeline uses dynamic subgraph sampling, fixed-size array pre-allocation, and chunked tensor processing to evaluate massive connectomics volumes (57+ million edges) without causing Out-of-Memory (OOM) crashes on standard GPU hardware.
