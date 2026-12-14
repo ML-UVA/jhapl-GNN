@@ -1,8 +1,11 @@
+import csv
+import json
 import os
+import time
 import torch
 import torch.nn.functional as F
 import numpy as np
-from sklearn.metrics import roc_auc_score, f1_score
+from sklearn.metrics import average_precision_score, roc_auc_score, f1_score
 
 def get_random_subgraph(edge_index_cpu, candidates_cpu, num_nodes_total, weights_cpu=None, sample_size=6000):
     node_mask = torch.zeros(num_nodes_total, dtype=torch.bool)
@@ -107,7 +110,7 @@ def validate_step(model, x_global, edge_index_test, cands_test, device, weights_
     
     local_edge_index, local_candidates, node_indices, local_weights, local_cand_weights = get_random_subgraph(
         edge_index_test, cands_test, num_nodes, weights_test, node_sample_size)
-    if local_edge_index.size(1) < 2: return 0.0, 0.0
+    if local_edge_index.size(1) < 2: return 0.0, 0.0, 0.0
     
     local_edge_index, local_candidates = local_edge_index.to(device), local_candidates.to(device)
     batch_x = x_global[node_indices].to(device)
@@ -152,8 +155,9 @@ def validate_step(model, x_global, edge_index_test, cands_test, device, weights_
     num_neg = neg_src.size(0)
     y_true = np.concatenate([np.ones(num_pos), np.zeros(num_neg)])
     
-    try: return roc_auc_score(y_true, y_scores), f1_score(y_true, (y_scores >= 0.5).astype(int), zero_division=0)
-    except: return 0.0, 0.0
+    try: return (roc_auc_score(y_true, y_scores), average_precision_score(y_true, y_scores),
+                 f1_score(y_true, (y_scores >= 0.5).astype(int), zero_division=0))
+    except ValueError: return 0.0, 0.0, 0.0  # only one class was sampled
 
 def checkpoint_path(train_data, config):
     """Where run_training saves the best model, named after the graph it was trained on."""
@@ -166,6 +170,10 @@ def run_training(model, train_data, val_data, config, device):
     """
     Trains on train_data. val_data picks the best checkpoint and triggers early
     stopping, so it must never be the test split.
+
+    Writes training_log.csv (one row per epoch, flushed as it goes) and
+    training_summary.json (chosen epoch, stop reason, time) next to the checkpoint.
+    The val metrics are on balanced 1:1 samples, so a random model's PR-AUC is 0.5.
     """
     optimizer = torch.optim.Adam(model.parameters(), lr=config["training"]["learning_rate"])
     
@@ -190,8 +198,15 @@ def run_training(model, train_data, val_data, config, device):
     best_val_auc = 0.0
     patience_counter = 0
     patience_limit = 10 
+    best_epoch = None
+    stop_reason = f"reached the limit of {config['training']['epochs']} epochs"
+    log_path = os.path.join(config["paths"]["model_out"], "training_log.csv")
+    with open(log_path, "w", newline="") as f:
+        csv.writer(f).writerow(["epoch", "train_loss", "val_roc_auc", "val_pr_auc", "seconds", "new_best"])
+    train_start = time.perf_counter()
 
     for epoch in range(1, config["training"]["epochs"] + 1):
+        epoch_start = time.perf_counter()
         total_loss = 0
         for _ in range(config["training"]["steps_per_epoch"]):
             # Pass mapped variables to the original train_step
@@ -200,22 +215,35 @@ def run_training(model, train_data, val_data, config, device):
                                      node_sample_size=config["training"]["train_node_sample_size"])
         
         # Pass mapped variables to the original validate_step
-        val_aucs, val_f1s = zip(*[validate_step(model, x_morph, val_edges, val_cands, 
+        val_aucs, val_pr_aucs, val_f1s = zip(*[validate_step(model, x_morph, val_edges, val_cands, 
                                                 device, weights_test=val_weights, 
                                                 node_sample_size=config["training"]["validation_node_sample_size"]) 
                                   for _ in range(config["training"]["validation_averaging_runs"])])
         avg_auc, avg_f1 = np.mean(val_aucs), np.mean(val_f1s)
         print(f"Epoch {epoch:03d} | Loss: {total_loss/config['training']['steps_per_epoch']:.4f} | Val AUC: {avg_auc:.4f} | Val F1: {avg_f1:.4f}")
         
-        if avg_auc > best_val_auc:
+        is_best = avg_auc > best_val_auc
+        with open(log_path, "a", newline="") as f:
+            csv.writer(f).writerow([epoch, total_loss / config["training"]["steps_per_epoch"], avg_auc,
+                                    np.mean(val_pr_aucs), round(time.perf_counter() - epoch_start, 2), int(is_best)])
+
+        if is_best:
             best_val_auc = avg_auc
+            best_epoch = epoch
             torch.save(model.state_dict(), MODEL_SAVE_PATH)
             patience_counter = 0
         else:
             patience_counter += 1
             if patience_counter >= patience_limit:
                 print("Early Stopping Triggered!")
+                stop_reason = f"early stopping: val ROC-AUC did not improve for {patience_limit} epochs"
                 break
                 
     assert best_val_auc > 0, "validation never produced a score, so no checkpoint was saved"
+    summary = {"chosen_epoch": best_epoch, "chosen_by": "highest val ROC-AUC", "val_roc_auc": float(best_val_auc),
+               "epochs_run": epoch, "stop_reason": stop_reason,
+               "training_seconds": round(time.perf_counter() - train_start, 1)}
+    with open(os.path.join(config["paths"]["model_out"], "training_summary.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    print(json.dumps(summary, indent=2))
     return MODEL_SAVE_PATH

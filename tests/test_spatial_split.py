@@ -1,6 +1,7 @@
 """The guarantees of the spatial split, measured with plain Python sets and brute-force
 distances instead of the helpers the split itself uses."""
 import copy
+import csv
 import json
 import subprocess
 import sys
@@ -256,7 +257,7 @@ def test_training_is_unaffected_by_test_data(config, tmp_path, monkeypatch):
     for i in range(2):
         config["paths"]["model_out"] = str(tmp_path / f"models{i}")
         run_main(config, tmp_path, monkeypatch, "--skip_viz")
-        weights.append(torch.load(next((tmp_path / f"models{i}").iterdir()), weights_only=True))
+        weights.append(torch.load(next((tmp_path / f"models{i}").glob("*.pth")), weights_only=True))
         test_file = tmp_path / "splits" / "test_data.pt"
         d = torch.load(test_file, weights_only=False)
         d.x, d.edge_label_index = d.x * 0, d.edge_label_index[:, :1]
@@ -267,13 +268,36 @@ def test_training_is_unaffected_by_test_data(config, tmp_path, monkeypatch):
 def test_pipeline_end_to_end_and_never_overwrites_results(config, tmp_path, monkeypatch):
     run_main(config, tmp_path, monkeypatch, "--split_only")
     run_main(config, tmp_path, monkeypatch, "--skip_viz")
-    assert [p.name for p in (tmp_path / "models").iterdir()] == ["best_model_euc_graph_30000nm.pth"]
+    assert [p.name for p in (tmp_path / "models").glob("*.pth")] == ["best_model_euc_graph_30000nm.pth"]
     first = (tmp_path / "eval" / "comparison.json").read_text()
     with pytest.raises(FileExistsError):
         run_main(config, tmp_path, monkeypatch, "--skip_viz")
     config["paths"]["visualization_output"] = str(tmp_path / "eval2")
     run_main(config, tmp_path, monkeypatch, "--eval_only", "--skip_viz")
     assert (tmp_path / "eval2" / "comparison.json").read_text() == first  # reproducible
+
+
+@pytest.mark.parametrize("val_aucs,epochs_run,chosen,reason", [
+    ([0.6, 0.9, 0.7], 3, 2, "reached the limit of 3 epochs"),
+    ([0.6, 0.9] + [0.8] * 20, 12, 2, "early stopping"),
+])
+def test_training_log_and_stop_reason(config, volume, tmp_path, monkeypatch, val_aucs, epochs_run, chosen, reason):
+    from synapse_gnn.models.gnn import SynapsePredictor
+    from synapse_gnn.training import train_engine as te
+    scripted = iter(val_aucs)
+    monkeypatch.setattr(te, "validate_step", lambda *_, **__: (next(scripted), 0.5, 0.5))
+    config["training"]["epochs"] = len(val_aucs)
+    (tmp_path / "models").mkdir()
+    te.run_training(SynapsePredictor(8, 8, False), volume, volume, config, "cpu")
+
+    with open(tmp_path / "models" / "training_log.csv") as f:
+        log = list(csv.DictReader(f))
+    assert [float(r["val_roc_auc"]) for r in log] == val_aucs[:epochs_run]
+    assert max(int(r["epoch"]) for r in log if r["new_best"] == "1") == chosen
+    assert all(float(r["train_loss"]) > 0 and float(r["seconds"]) >= 0 for r in log)
+    summary = json.loads((tmp_path / "models" / "training_summary.json").read_text())
+    assert (summary["chosen_epoch"], summary["epochs_run"]) == (chosen, epochs_run)
+    assert summary["stop_reason"].startswith(reason)
 
 
 def test_build_data_refuses_to_overwrite_sources(config, tmp_path, monkeypatch):

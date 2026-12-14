@@ -182,12 +182,15 @@ def run_full_evaluation(model, model_path, splits, config, device):
 
 
 def print_table(results):
-    print(f"\n{'model':<40}{'bal ROC':>9}{'bal PR':>9}{'real ROC':>10}{'real PR':>9}{'P@F1':>8}{'R@F1':>8}")
+    """val P / val R use the threshold chosen on val. F1 P / F1 R use the best threshold on test,
+    which is optimistic. The legacy protocol has no val threshold."""
+    print(f"\n{'model':<40}{'real ROC':>9}{'real PR':>9}{'bal ROC':>9}{'bal PR':>9}"
+          f"{'val P':>8}{'val R':>8}{'F1 P':>8}{'F1 R':>8}")
     for name, r in results.items():
         if name == LEGACY_LABEL:
             if r:
-                print(f"{name:<40}{r['roc_auc']:>9.3f}{r['pr_auc']:>9.3f}")
+                print(f"{name:<40}{'-':>9}{'-':>9}{r['roc_auc']:>9.3f}{r['pr_auc']:>9.3f}")
             continue
-        print(f"{name:<40}{r['balanced']['roc_auc']:>9.3f}{r['balanced']['pr_auc']:>9.3f}"
-              f"{r['real_rate']['roc_auc']:>10.3f}{r['real_rate']['pr_auc']:>9.3f}"
-              f"{r['best_f1_on_test']['precision']:>8.3f}{r['best_f1_on_test']['recall']:>8.3f}")
+        real, bal, val, best = (r[k] for k in ("real_rate", "balanced", "at_threshold_chosen_on_val", "best_f1_on_test"))
+        print(f"{name:<40}{real['roc_auc']:>9.3f}{real['pr_auc']:>9.3f}{bal['roc_auc']:>9.3f}{bal['pr_auc']:>9.3f}"
+              f"{val['precision']:>8.3f}{val['recall']:>8.3f}{best['precision']:>8.3f}{best['recall']:>8.3f}")

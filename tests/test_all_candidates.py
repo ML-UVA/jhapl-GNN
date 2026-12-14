@@ -101,6 +101,24 @@ def test_metrics_on_a_known_example():
     assert ac.at_threshold(y, s, 0.7) == pytest.approx(best)
 
 
+def test_reported_threshold_comes_from_val(volume, sp, tmp_path, monkeypatch):
+    """The saved threshold is the best-F1 point on val, applied unchanged to test."""
+    splits = build_splits(volume, sp)[0]
+    monkeypatch.setattr(ac, "run_inductive_evaluation", lambda *_: None)
+    model = SpyModel()
+    torch.save(model.state_dict(), tmp_path / "m.pth")
+    config = {"seed": 0, "architecture": {"selected_features": list(range(8))},
+              "paths": {"visualization_output": str(tmp_path)}, "baseline": {"max_train_pairs": 500}}
+    result = ac.run_full_evaluation(model, tmp_path / "m.pth", splits, config, "cpu")["GNN"]
+    scored = {}
+    for name in ("val", "test"):
+        pairs, y = ac.build_rows(splits[name])
+        fold = ac.assign_folds(y, 0)
+        scored[name] = y.numpy().astype(int), ac.score_gnn(model, splits[name], pairs, fold, list(range(8)), "cpu")
+    threshold = ac.best_f1_point(*scored["val"])["threshold"]
+    assert result["at_threshold_chosen_on_val"] == ac.at_threshold(*scored["test"], threshold)
+
+
 def test_random_row_gives_the_theoretical_values():
     y = np.array([1] * 2 + [0] * 98)
     m = ac.ranking_metrics(y, np.zeros(100))
