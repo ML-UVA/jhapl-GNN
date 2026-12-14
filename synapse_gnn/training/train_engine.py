@@ -155,10 +155,17 @@ def validate_step(model, x_global, edge_index_test, cands_test, device, weights_
     try: return roc_auc_score(y_true, y_scores), f1_score(y_true, (y_scores >= 0.5).astype(int), zero_division=0)
     except: return 0.0, 0.0
 
-def run_training(model, train_data, test_data, config, device):
+def checkpoint_path(train_data, config):
+    """Where run_training saves the best model, named after the graph it was trained on."""
+    graph_type = config["paths"]["input_nx_graph"]
+    weight_tag = "_with_continuous_weights" if train_data.edge_attr is not None else ""
+    thresh_nm = config["graph_generation"]["spatial_threshold_nm"]
+    return os.path.join(config["paths"]["model_out"], f"best_model_{graph_type}{weight_tag}_{thresh_nm}nm.pth")
+
+def run_training(model, train_data, val_data, config, device):
     """
-    Updated to ingest PyTorch Geometric Data objects (train_data, test_data)
-    instead of the legacy data_dict.
+    Trains on train_data. val_data picks the best checkpoint and triggers early
+    stopping, so it must never be the test split.
     """
     optimizer = torch.optim.Adam(model.parameters(), lr=config["training"]["learning_rate"])
     
@@ -169,21 +176,16 @@ def run_training(model, train_data, test_data, config, device):
     
     # 2. Extract ADP Weights (Crucial: PyG edge_attr is 2D [E, 1], we MUST squeeze it to 1D)
     train_weights = train_data.edge_attr.squeeze(-1) if train_data.edge_attr is not None else None
-    test_weights = test_data.edge_attr.squeeze(-1) if test_data.edge_attr is not None else None
+    val_weights = val_data.edge_attr.squeeze(-1) if val_data.edge_attr is not None else None
 
     # 3. Map PyG Attributes to Legacy Variable Names
     train_cands = train_data.edge_index             # Structural ADP Graph
     train_edges = train_data.edge_label_index       # Ground Truth Synapses
     
-    test_cands = test_data.edge_index               
-    test_edges = test_data.edge_label_index         
+    val_cands = val_data.edge_index
+    val_edges = val_data.edge_label_index
 
-    model_out = config["paths"]["model_out"]
-    graph_type = "adp_graph" # Or dynamic extraction from config
-    thresh_nm = config["graph_generation"]["spatial_threshold_nm"]
-    
-    weight_tag = "_with_continuous_weights" if train_weights is not None else ""
-    MODEL_SAVE_PATH = os.path.join(model_out, f"best_model_{graph_type}{weight_tag}_{thresh_nm}nm.pth")
+    MODEL_SAVE_PATH = checkpoint_path(train_data, config)
 
     best_val_auc = 0.0
     patience_counter = 0
@@ -198,8 +200,8 @@ def run_training(model, train_data, test_data, config, device):
                                      node_sample_size=config["training"]["train_node_sample_size"])
         
         # Pass mapped variables to the original validate_step
-        val_aucs, val_f1s = zip(*[validate_step(model, x_morph, test_edges, test_cands, 
-                                                device, weights_test=test_weights, 
+        val_aucs, val_f1s = zip(*[validate_step(model, x_morph, val_edges, val_cands, 
+                                                device, weights_test=val_weights, 
                                                 node_sample_size=config["training"]["validation_node_sample_size"]) 
                                   for _ in range(config["training"]["validation_averaging_runs"])])
         avg_auc, avg_f1 = np.mean(val_aucs), np.mean(val_f1s)
@@ -215,4 +217,5 @@ def run_training(model, train_data, test_data, config, device):
                 print("Early Stopping Triggered!")
                 break
                 
+    assert best_val_auc > 0, "validation never produced a score, so no checkpoint was saved"
     return MODEL_SAVE_PATH
