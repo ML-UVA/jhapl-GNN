@@ -10,4 +10,4 @@ set -euo pipefail
 PY="$HOME/.conda/envs/edge_classification_gnn/bin/python"
 git rev-parse HEAD
 "$PY" -m synapse_gnn --config synapse_gnn/config_full.json --split_only
-"$PY" scripts/verify_split.py outputs/block_split/full_euc/splits 50000
+"$PY" scripts/verify_split.py outputs/block_split/full_euc_soma/splits 50000

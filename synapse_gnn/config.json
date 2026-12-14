@@ -2,9 +2,9 @@
     "seed": 0,
     "paths": {
         "data_dir": "intermediate_outputs",
-        "split_dir": "outputs/block_split/demo/splits",
-        "model_out": "outputs/block_split/demo/models",
-        "visualization_output": "outputs/block_split/demo/eval",
+        "split_dir": "outputs/block_split/demo_soma/splits",
+        "model_out": "outputs/block_split/demo_soma/models",
+        "visualization_output": "outputs/block_split/demo_soma/eval",
         "input_nx_graph": "euc_graph"
     },
     "graph_generation": {
@@ -20,6 +20,10 @@
         "val_block": 2,
         "test_block": 1,
         "buffer_nm": 5000,
+        "buffer_coords": [
+            "centroid",
+            "soma"
+        ],
         "axis": null,
         "positives_within_candidates": true,
         "labels_path": "intermediate_outputs/synapses.pt"

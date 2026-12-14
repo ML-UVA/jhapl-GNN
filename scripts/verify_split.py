@@ -3,7 +3,7 @@
     python scripts/verify_split.py <split_dir> <buffer_nm>
 
 Shares no helper with spatial_split.py on purpose, so a bug there can't hide here.
-Exits with an error if any overlap is not zero or any centroid gap is below the buffer.
+Exits with an error if any overlap is not zero or any centroid or soma gap is below the buffer.
 """
 import sys
 from itertools import combinations
@@ -43,7 +43,7 @@ def main(split_dir, buffer_nm):
                    shared_rows(candidates[a], candidates[b]))
         soma, centroid = (KDTree(coords[a][:, c]).query(coords[b][:, c])[0].min()
                           for c in (slice(0, 3), slice(3, 6)))
-        ok &= overlap == (0, 0, 0) and centroid >= buffer_nm
+        ok &= overlap == (0, 0, 0) and min(centroid, soma) >= buffer_nm
         print(f"{a}/{b}: shared neurons {overlap[0]}, synapse pairs {overlap[1]}, candidate pairs {overlap[2]} | "
               f"min distance um: centroid {centroid / 1000:.2f}, soma {soma / 1000:.2f}")
     print("PASS" if ok else "FAIL")

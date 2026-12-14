@@ -27,6 +27,7 @@ REPORT_NAME = "split_report.json"
 MORPH_COLS = slice(0, 8)
 SOMA_COLS = [8, 9, 10]
 CENTROID_COLS = [11, 12, 13]
+COORD_COLS = {"centroid": CENTROID_COLS, "soma": SOMA_COLS}
 
 
 def pair_keys(edge_index, n):
@@ -43,33 +44,43 @@ def unique_pairs(edge_index, n):
     return edge_index[:, torch.from_numpy(np.sort(first))]
 
 
-def assign_roles(coords, sp):
+def assign_roles(x, sp):
     """Role per neuron: 0 train, 1 val, 2 test, -1 dropped inside a buffer.
 
     Cuts the volume into num_blocks slabs of equal neuron count along its longest
-    axis and gives whole slabs to each role. Every neuron within buffer_nm / 2 of a
-    boundary between two different roles is dropped, so neurons in different roles
-    are at least buffer_nm apart along that axis, and therefore also in 3D.
+    axis and gives whole slabs to each role. Axis and boundaries come from centroids.
+
+    Each point in buffer_coords (centroid and soma) gets a role from its own position,
+    or -1 within buffer_nm / 2 of a boundary between two different roles. A neuron stays
+    only if all its points agree. Centroid alone is not enough: a long axon pulls the
+    centroid up to hundreds of um from the soma, so two copies of one cell can land in
+    different splits. Points in different roles are at least buffer_nm apart along the
+    axis, and therefore also in 3D.
     """
     k, val_block, test_block = sp["num_blocks"], sp["val_block"], sp["test_block"]
     assert 0 <= val_block < k and 0 <= test_block < k, "val_block / test_block out of range"
     assert val_block != test_block, "val_block and test_block must differ"
     assert sp["buffer_nm"] > 0, "buffer_nm must be positive"
+    assert "centroid" in sp["buffer_coords"], "buffer_coords must include centroid"
 
+    coords = x[:, CENTROID_COLS].double().numpy()
     axis = sp.get("axis")
     if axis is None:
         axis = int(np.argmax(np.ptp(coords, axis=0)))
-    a = coords[:, axis]
-    bounds = np.quantile(a, np.linspace(0, 1, k + 1)[1:-1])
+    bounds = np.quantile(coords[:, axis], np.linspace(0, 1, k + 1)[1:-1])
     role_of_block = np.zeros(k, dtype=np.int64)
     role_of_block[val_block] = 1
     role_of_block[test_block] = 2
-    role = role_of_block[np.searchsorted(bounds, a, side="right")]
-    keep = np.ones(len(a), dtype=bool)
-    for i, bound in enumerate(bounds):
-        if role_of_block[i] != role_of_block[i + 1]:
-            keep &= np.abs(a - bound) >= sp["buffer_nm"] / 2.0
-    return np.where(keep, role, -1), axis
+
+    def role_at(a):
+        role = role_of_block[np.searchsorted(bounds, a, side="right")]
+        for i, bound in enumerate(bounds):
+            if role_of_block[i] != role_of_block[i + 1]:
+                role[np.abs(a - bound) < sp["buffer_nm"] / 2.0] = -1
+        return role
+
+    roles = np.stack([role_at(x[:, COORD_COLS[c]].double().numpy()[:, axis]) for c in sp["buffer_coords"]])
+    return np.where((roles == roles[0]).all(axis=0), roles[0], -1), axis
 
 
 def normalize_on_train(x, train_mask):
@@ -91,7 +102,7 @@ def normalize_on_train(x, train_mask):
 def build_splits(data, sp):
     """Returns ({name: Data}, axis). Each Data keeps the global node numbering and a node_mask."""
     n = data.x.size(0)
-    role, axis = assign_roles(data.x[:, CENTROID_COLS].double().numpy(), sp)
+    role, axis = assign_roles(data.x, sp)
     role = torch.from_numpy(role)
 
     # One copy per synapse pair, so a pair can't be both a message edge and a target.
@@ -145,11 +156,10 @@ def check_splits(splits, sp):
         assert not torch.isin(keys[a][0], keys[b][0]).any(), f"{a} and {b} share synapse pairs"
         assert not torch.isin(keys[a][1], keys[b][1]).any(), f"{a} and {b} share candidate pairs"
         x, ma, mb = splits[a].x, splits[a].node_mask, splits[b].node_mask
-        centroid = min_distance_nm(x, ma, mb, CENTROID_COLS)
-        assert centroid >= sp["buffer_nm"], f"{a} and {b} are closer than the buffer"
-        # The buffer is defined on centroids. Soma distance is reported, not guaranteed.
-        report[f"min_distance_um_{a}_{b}"] = {
-            "centroid": centroid / 1000, "soma": min_distance_nm(x, ma, mb, SOMA_COLS) / 1000}
+        dist = {c: min_distance_nm(x, ma, mb, cols) for c, cols in COORD_COLS.items()}
+        for c in sp["buffer_coords"]:
+            assert dist[c] >= sp["buffer_nm"], f"{a} and {b} {c}s are closer than the buffer"
+        report[f"min_distance_um_{a}_{b}"] = {c: d / 1000 for c, d in dist.items()}
     return report
 
 

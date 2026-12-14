@@ -15,7 +15,7 @@ RADIUS_NM = 100_000
 
 @pytest.fixture
 def sp():
-    return {"num_blocks": 5, "val_block": 3, "test_block": 2, "buffer_nm": BUFFER_NM,
+    return {"num_blocks": 5, "val_block": 3, "test_block": 2, "buffer_nm": BUFFER_NM, "buffer_coords": ["centroid", "soma"],
             "axis": None, "positives_within_candidates": True}
 
 

@@ -2,9 +2,9 @@
     "seed": 0,
     "paths": {
         "data_dir": "cache_PT_Pipeline_EUC",
-        "split_dir": "outputs/block_split/full_euc/splits",
-        "model_out": "outputs/block_split/full_euc/models",
-        "visualization_output": "outputs/block_split/full_euc/eval",
+        "split_dir": "outputs/block_split/full_euc_soma/splits",
+        "model_out": "outputs/block_split/full_euc_soma/models",
+        "visualization_output": "outputs/block_split/full_euc_soma/eval",
         "input_nx_graph": "euc_graph"
     },
     "graph_generation": {
@@ -20,6 +20,10 @@
         "val_block": 3,
         "test_block": 2,
         "buffer_nm": 50000,
+        "buffer_coords": [
+            "centroid",
+            "soma"
+        ],
         "axis": null,
         "positives_within_candidates": true,
         "labels_path": "cache_PT_Pipeline_EUC/synapses.pt"

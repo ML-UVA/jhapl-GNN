@@ -2,8 +2,10 @@
 distances instead of the helpers the split itself uses."""
 import copy
 import json
+import subprocess
 import sys
 from itertools import combinations
+from pathlib import Path
 
 import pytest
 import torch
@@ -29,8 +31,52 @@ def test_neurons_disjoint_and_at_least_buffer_apart(volume, sp, val_block, test_
     for a, b in combinations(ss.SPLITS, 2):
         na, nb = (set(torch.nonzero(splits[s].node_mask).view(-1).tolist()) for s in (a, b))
         assert na and nb and not na & nb
-        ca, cb = (volume.x[splits[s].node_mask][:, ss.CENTROID_COLS].double() for s in (a, b))
-        assert torch.cdist(ca, cb).min() >= sp["buffer_nm"]
+        for cols in ([11, 12, 13], [8, 9, 10]):  # centroid, soma
+            ca, cb = (volume.x[splits[s].node_mask][:, cols].double() for s in (a, b))
+            assert torch.cdist(ca, cb).min() >= sp["buffer_nm"]
+
+
+def test_neuron_stays_only_if_centroid_and_soma_agree(sp):
+    """Boundaries between roles sit near 400, 600 and 800 um. Last five neurons are the cases."""
+    um = torch.arange(0, 1000, 2.0)
+    cases = [(500, 500), (500, 700), (500, 590), (590, 500), (100, 900)]  # (centroid, soma)
+    centroid = torch.cat([um, torch.tensor([c for c, _ in cases], dtype=torch.float)])
+    soma = torch.cat([um, torch.tensor([s for _, s in cases], dtype=torch.float)])
+    x = torch.zeros(len(centroid), 14)
+    x[:, 11], x[:, 8] = centroid * 1000, soma * 1000
+    role, axis = ss.assign_roles(x, sp)
+    assert axis == 0
+    # both in test | soma in val | soma in buffer | centroid in buffer | both in train (either side)
+    assert role[-5:].tolist() == [2, -1, -1, -1, 0]
+    centroid_only, _ = ss.assign_roles(x, {**sp, "buffer_coords": ["centroid"]})
+    assert centroid_only[-5:].tolist() == [2, 2, 2, -1, 0]  # what the old rule let through
+
+
+def test_two_copies_of_one_cell_never_land_in_different_splits(volume, sp):
+    """Same soma, centroid pulled 200 um along the axis by a long axon (the real failure)."""
+    copy_ = volume.clone()
+    copy_.x = torch.cat([volume.x, volume.x])
+    copy_.x[volume.x.size(0):, 11] += 200_000
+    role, _ = ss.assign_roles(copy_.x, sp)
+    first, second = role[:volume.x.size(0)], role[volume.x.size(0):]
+    kept = (first >= 0) & (second >= 0)
+    assert kept.any() and (first[kept] == second[kept]).all()
+    first, second = ss.assign_roles(copy_.x, {**sp, "buffer_coords": ["centroid"]})[0].reshape(2, -1)
+    kept = (first >= 0) & (second >= 0)
+    assert (first[kept] != second[kept]).any()  # the centroid-only rule does split them
+
+
+def test_verifier_rejects_close_somas(volume, sp, tmp_path):
+    """scripts/verify_split.py passes the new split and fails a centroid-only one."""
+    script = Path(__file__).resolve().parent.parent / "scripts" / "verify_split.py"
+    for coords, expected in ((["centroid", "soma"], 0), (["centroid"], 1)):
+        folder = tmp_path / "_".join(coords)
+        folder.mkdir()
+        for name, d in ss.build_splits(volume, {**sp, "buffer_coords": coords})[0].items():
+            torch.save(d, folder / f"{name}_data.pt")
+        run = subprocess.run([sys.executable, script, folder, str(sp["buffer_nm"])], capture_output=True, text=True)
+        assert run.returncode == expected, run.stdout + run.stderr
+        assert run.stdout.strip().endswith("FAIL" if expected else "PASS")
 
 
 def test_edges_only_touch_neurons_of_their_split(splits):
