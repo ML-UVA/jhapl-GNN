@@ -1,6 +1,8 @@
 # Results: leak-free block split
 
-## Test metrics
+## Single-split test metrics
+This run picked its checkpoint on balanced val ROC-AUC. Later runs use real-rate val PR-AUC, so reproduce it at its own commit.
+
 Commit `c6db497`, job 7173621: `sbatch scripts/train_full.slurm`. One seed, one test block. Training took 250 s (whole job 5 min 11 s). Epoch 26 of 36 was chosen (highest val ROC-AUC, 0.867); training stopped after 10 epochs without improvement.
 
 | Model | Real-rate ROC-AUC | Real-rate PR-AUC | Balanced ROC-AUC | Balanced PR-AUC | Precision at val threshold | Recall at val threshold | Precision at best F1 | Recall at best F1 |
@@ -50,4 +52,6 @@ An earlier version (`outputs/block_split/full_euc/splits`) applied the buffer to
 - **Labels may be incomplete.** A real synapse missing from the data counts as a negative.
 - **One test block.** There is no error bar until the run is repeated with other test blocks.
 - **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges. Compare the baseline with the "GNN, no message edges" row.
-- **Message graph density differs.** Training samples 8,000 of 70,564 neurons per step; the real-rate evaluation uses the whole region, so each neuron has more message edges than in training.
+- **Message graph density differs.** The single-split run trains with 0.25 message edges per neuron but is evaluated with 2.27, about 9x more. The "dense" training variant in the cross-validation fixes this (2.23 per neuron).
+- **The chosen epoch is partly noise.** In the single-split run, val ROC-AUC moved by 0.004 on average from one epoch to the next (up to 0.013), and balanced val PR-AUC by 0.005 (up to 0.014). From epoch 14 on, both had a standard deviation of about 0.004, with no clear trend. Part of this is the random val sample; later runs validate on a fixed set of all val candidate pairs.
+- **Noisy negatives in GNN training.** Negatives are random candidates, so about 1.6% of them are real synapses. The baselines exclude these.
