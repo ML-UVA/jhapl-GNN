@@ -10,6 +10,7 @@
 /processed_edges_dict
 *.json
 !config.json
+!config_full.json
 *.pth
 *.npy
 /cache_spatial
