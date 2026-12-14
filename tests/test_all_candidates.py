@@ -84,9 +84,10 @@ def test_scores_are_max_of_both_directions(test_split, rows, volume, sp):
     assert np.allclose(gnn, torch.sigmoid(both.max(0).values).numpy())
     assert np.array_equal(gnn, ac.score_gnn(SpyModel(), test_split, pairs.flip(0), fold, cols, "cpu"))
 
-    clf = ac.fit_baseline(build_splits(volume, sp)[0]["train"], cols, 500, seed=0)
-    assert np.array_equal(ac.score_baseline(clf, test_split, pairs, cols),
-                          ac.score_baseline(clf, test_split, pairs.flip(0), cols))
+    features = ac.node_features(cols)
+    clf = ac.fit_baseline(build_splits(volume, sp)[0]["train"], features, 500, seed=0)
+    assert np.array_equal(ac.score_baseline(clf, test_split, pairs, features),
+                          ac.score_baseline(clf, test_split, pairs.flip(0), features))
 
 
 def test_metrics_on_a_known_example():
@@ -123,3 +124,19 @@ def test_random_row_gives_the_theoretical_values():
     y = np.array([1] * 2 + [0] * 98)
     m = ac.ranking_metrics(y, np.zeros(100))
     assert m["roc_auc"] == 0.5 and m["pr_auc"] == pytest.approx(0.02)
+
+
+def test_single_feature_baselines_use_only_their_feature(volume, sp):
+    splits = build_splits(volume, sp)[0]
+    test = splits["test"]
+    pairs, _ = ac.build_rows(test)
+    for features, used in ((ac.soma_distance, [8, 9, 10]), (ac.node_features([1]), [1])):
+        clf = ac.fit_baseline(splits["train"], features, 500, seed=0)
+        before = ac.score_baseline(clf, test, pairs, features)
+        scrambled = test.clone()
+        scrambled.x = torch.randn_like(test.x)
+        scrambled.x[:, used] = test.x[:, used]
+        assert np.array_equal(before, ac.score_baseline(clf, scrambled, pairs, features))
+    a, b = pairs[:, 0]
+    expected = (test.x[a, 8:11].double() - test.x[b, 8:11].double()).norm() / 1000
+    assert ac.soma_distance(test.x, *pairs[:, :1].numpy())[0, 0] == pytest.approx(float(expected))

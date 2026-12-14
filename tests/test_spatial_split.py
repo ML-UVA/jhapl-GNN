@@ -1,7 +1,6 @@
 """The guarantees of the spatial split, measured with plain Python sets and brute-force
 distances instead of the helpers the split itself uses."""
 import copy
-import csv
 import json
 import subprocess
 import sys
@@ -164,29 +163,6 @@ def test_check_splits_rejects_duplicates(splits, sp):
 
 
 # ------------------------------------------------------------ files
-@pytest.fixture
-def config(volume, sp, tmp_path):
-    src = tmp_path / "src"
-    src.mkdir()
-    ids = [f"neuron_{i}" for i in range(volume.x.size(0))]
-    torch.save(volume.x, src / "x_features.pt")
-    (src / "node_mapping.json").write_text(json.dumps(ids))
-    torch.save({"edge_index": volume.edge_index, "node_ids": ids}, src / "euc_graph.pt")
-    torch.save({"edge_index": volume.edge_label_index, "node_ids": ids}, src / "synapses.pt")
-    return {
-        "seed": 0,
-        "paths": {"data_dir": str(src), "split_dir": str(tmp_path / "splits"), "model_out": str(tmp_path / "models"),
-                  "visualization_output": str(tmp_path / "eval"), "input_nx_graph": "euc_graph"},
-        "graph_generation": {"spatial_threshold_nm": 30000, "load_edge_weights": False},
-        "spatial_split": {**sp, "labels_path": str(src / "synapses.pt")},
-        "architecture": {"hidden_dim": 8, "selected_features": list(range(8)), "use_edge_weights": False},
-        "training": {"epochs": 2, "learning_rate": 0.01, "steps_per_epoch": 2, "train_node_sample_size": 3000,
-                     "validation_node_sample_size": 3000, "validation_averaging_runs": 1},
-        "evaluation": {"test_node_sample_size": 3000, "test_aggregation_runs": 1},
-        "baseline": {"max_train_pairs": 1000},
-    }
-
-
 def test_split_never_overwrites_and_leaves_sources_alone(config, tmp_path):
     before = {p.name: p.read_bytes() for p in (tmp_path / "src").iterdir()}
     ss.generate_spatial_masks_and_stitch(config)
@@ -275,29 +251,6 @@ def test_pipeline_end_to_end_and_never_overwrites_results(config, tmp_path, monk
     config["paths"]["visualization_output"] = str(tmp_path / "eval2")
     run_main(config, tmp_path, monkeypatch, "--eval_only", "--skip_viz")
     assert (tmp_path / "eval2" / "comparison.json").read_text() == first  # reproducible
-
-
-@pytest.mark.parametrize("val_aucs,epochs_run,chosen,reason", [
-    ([0.6, 0.9, 0.7], 3, 2, "reached the limit of 3 epochs"),
-    ([0.6, 0.9] + [0.8] * 20, 12, 2, "early stopping"),
-])
-def test_training_log_and_stop_reason(config, volume, tmp_path, monkeypatch, val_aucs, epochs_run, chosen, reason):
-    from synapse_gnn.models.gnn import SynapsePredictor
-    from synapse_gnn.training import train_engine as te
-    scripted = iter(val_aucs)
-    monkeypatch.setattr(te, "validate_step", lambda *_, **__: (next(scripted), 0.5, 0.5))
-    config["training"]["epochs"] = len(val_aucs)
-    (tmp_path / "models").mkdir()
-    te.run_training(SynapsePredictor(8, 8, False), volume, volume, config, "cpu")
-
-    with open(tmp_path / "models" / "training_log.csv") as f:
-        log = list(csv.DictReader(f))
-    assert [float(r["val_roc_auc"]) for r in log] == val_aucs[:epochs_run]
-    assert max(int(r["epoch"]) for r in log if r["new_best"] == "1") == chosen
-    assert all(float(r["train_loss"]) > 0 and float(r["seconds"]) >= 0 for r in log)
-    summary = json.loads((tmp_path / "models" / "training_summary.json").read_text())
-    assert (summary["chosen_epoch"], summary["epochs_run"]) == (chosen, epochs_run)
-    assert summary["stop_reason"].startswith(reason)
 
 
 def test_build_data_refuses_to_overwrite_sources(config, tmp_path, monkeypatch):

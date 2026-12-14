@@ -68,8 +68,8 @@ The pipeline dynamically adapts to the provided data. If continuous edge weights
         "learning_rate": 0.001,
         "steps_per_epoch": 100,
         "train_node_sample_size": 8000,
-        "validation_averaging_runs": 5,
-        "validation_node_sample_size": 8000
+        "variant": "sampled",
+        "targets_per_step": 1100
     },
     "evaluation": {
         "test_node_sample_size": 25000,
@@ -93,7 +93,11 @@ Our architecture utilizes a custom Multi-Layer Perceptron (MLP) decoder rather t
 * Existing splits, models and metrics are never overwritten. Point `paths` at a new folder for a new run.
 * The candidate graph links neurons with somas within 100 um (`CANDIDATE_RADIUS_NM`). `spatial_threshold_nm` does not change it.
 
-Validation picks the checkpoint, and test is scored once. `evaluation/all_candidates.py` scores every candidate pair at the real synapse rate, in two folds so that no pair is scored while it is a message edge, and takes the max over both directions.
+`training.variant` selects `sampled` (original 8,000-neuron subgraphs), `dense` (all train neurons, with as many message edges per neuron as at evaluation) or `no_messages` (cross-validation only).
+
+5-fold blocked cross-validation (`cv.py`): `sbatch scripts/cv_split.slurm`, then `sbatch scripts/cv_run.slurm`, then `python -m synapse_gnn.cv report`.
+
+Validation picks the checkpoint (PR-AUC over every val candidate pair), and test is scored once. `evaluation/all_candidates.py` scores every candidate pair at the real synapse rate, in two folds so that no pair is scored while it is a message edge, and takes the max over both directions.
 
 Earlier results in this README and in `evals_*` come from the old nearest-neighbour split. In `cache_PT_Pipeline_EUC`, where it was measured, every test neuron was also in train and test picked the checkpoint, so do not compare those numbers directly with new ones.
 

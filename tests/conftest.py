@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -37,3 +38,27 @@ def volume():
     far = torch.from_numpy(rng.integers(0, n, size=(2, 3000)))
     pos = torch.cat([inside, inside[:, :500], inside[:, 500:1000].flip(0), far], dim=1)
     return Data(x=x, edge_index=cand, edge_label_index=pos)
+
+
+@pytest.fixture
+def config(volume, sp, tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    ids = [f"neuron_{i}" for i in range(volume.x.size(0))]
+    torch.save(volume.x, src / "x_features.pt")
+    (src / "node_mapping.json").write_text(json.dumps(ids))
+    torch.save({"edge_index": volume.edge_index, "node_ids": ids}, src / "euc_graph.pt")
+    torch.save({"edge_index": volume.edge_label_index, "node_ids": ids}, src / "synapses.pt")
+    return {
+        "seed": 0,
+        "paths": {"data_dir": str(src), "split_dir": str(tmp_path / "splits"), "model_out": str(tmp_path / "models"),
+                  "visualization_output": str(tmp_path / "eval"), "input_nx_graph": "euc_graph"},
+        "graph_generation": {"spatial_threshold_nm": 30000, "load_edge_weights": False},
+        "spatial_split": {**sp, "labels_path": str(src / "synapses.pt")},
+        "architecture": {"hidden_dim": 8, "selected_features": list(range(8)), "use_edge_weights": False},
+        "training": {"epochs": 2, "learning_rate": 0.01, "steps_per_epoch": 2, "train_node_sample_size": 3000,
+                     "variant": "sampled", "targets_per_step": 50},
+        "cv": {"out_dir": str(tmp_path / "cv"), "seeds": [0, 1]},
+        "evaluation": {"test_node_sample_size": 3000, "test_aggregation_runs": 1},
+        "baseline": {"max_train_pairs": 1000},
+    }

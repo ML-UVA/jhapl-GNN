@@ -53,9 +53,9 @@
         "learning_rate": 0.001,
         "steps_per_epoch": 100,
         "train_node_sample_size": 8000,
-        "validation_node_sample_size": 20000,
-        "validation_averaging_runs": 5,
-        "log_file_name": "gnn_training_log.txt"
+        "log_file_name": "gnn_training_log.txt",
+        "variant": "sampled",
+        "targets_per_step": 1100
     },
     "evaluation": {
         "test_node_sample_size": 15000,
@@ -63,5 +63,13 @@
     },
     "baseline": {
         "max_train_pairs": 300000
+    },
+    "cv": {
+        "out_dir": "outputs/block_split/cv",
+        "seeds": [
+            0,
+            1,
+            2
+        ]
     }
 }

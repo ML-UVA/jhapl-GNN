@@ -1,12 +1,4 @@
-"""Scores every candidate pair in a region at its real synapse rate, plus a baseline.
-
-Each unordered candidate pair is one row, scored exactly once:
-  * Two folds. Positives and negatives are both split in half at random. While fold f
-    is scored, only the positives of the other fold are message edges, so no pair is
-    ever scored while it is a message edge, and the synapse rate is unchanged.
-  * Both directions. The stored direction of a synapse (pre -> post) is part of the
-    label, so a pair's score is max(score(a, b), score(b, a)) for every model.
-"""
+"""Baselines, metrics and the final test evaluation. See scoring.py for how pairs are scored."""
 import json
 import os
 
@@ -17,77 +9,31 @@ from sklearn.metrics import average_precision_score, precision_recall_curve, roc
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from synapse_gnn.data.spatial_split import pair_keys
+from synapse_gnn.data.spatial_split import SOMA_COLS, pair_keys
 from synapse_gnn.evaluation.metrics import run_inductive_evaluation
+from synapse_gnn.evaluation.scoring import assign_folds, build_rows, score_gnn
 
 LEGACY_LABEL = "legacy protocol (direction-asymmetric)"
-NUM_FOLDS = 2
-
-
-# ---------------------------------------------------------------- rows and folds
-def build_rows(data):
-    """(pairs [2, R], labels [R]): every unordered candidate pair, once, with its label."""
-    n = data.x.size(0)
-    keys = torch.unique(pair_keys(data.edge_index, n))
-    pos_keys = pair_keys(data.edge_label_index, n)
-    assert torch.isin(pos_keys, keys).all(), "a synapse is outside the candidate graph"
-    labels = torch.isin(keys, pos_keys)
-    assert int(labels.sum()) == pos_keys.numel(), "duplicate synapse pairs"
-    return torch.stack([keys // n, keys % n]), labels
-
-
-def assign_folds(labels, seed):
-    """Random halves of the positives and, separately, of the negatives."""
-    g = torch.Generator().manual_seed(seed)
-    fold = torch.empty(labels.numel(), dtype=torch.long)
-    for group in (labels, ~labels):
-        idx = torch.nonzero(group).view(-1)
-        fold[idx[torch.randperm(idx.numel(), generator=g)]] = torch.arange(idx.numel()) % NUM_FOLDS
-    return fold
-
-
-# ---------------------------------------------------------------- scoring
-@torch.no_grad()
-def score_pairs(model, x, message_edges, pairs, device, chunk=1_000_000):
-    """max over both directions of the model's probability for each pair."""
-    z = model.encode(x, message_edges.to(device))
-    out = []
-    for start in range(0, pairs.size(1), chunk):
-        p = pairs[:, start:start + chunk].to(device)
-        out.append(torch.sigmoid(torch.maximum(model.decode(z, p), model.decode(z, p.flip(0)))).cpu())
-    return torch.cat(out)
-
-
-def score_gnn(model, data, pairs, fold, cols, device, use_messages=True):
-    """Two-fold scores for every row. use_messages=False hides all known synapses from the GNN."""
-    model.eval()
-    n = data.x.size(0)
-    x = data.x[:, cols].to(device)
-    row_keys = pair_keys(pairs, n)  # sorted, because build_rows uses torch.unique
-    pos = data.edge_label_index
-    pos_fold = fold[torch.searchsorted(row_keys, pair_keys(pos, n))]
-
-    scores = torch.full((pairs.size(1),), float("nan"))
-    times_scored = torch.zeros(pairs.size(1), dtype=torch.long)
-    for f in range(NUM_FOLDS):
-        rows = fold == f
-        messages = pos[:, pos_fold != f] if use_messages else pos[:, :0]
-        assert not torch.isin(pair_keys(messages, n), row_keys[rows]).any(), "scored pair is a message edge"
-        scores[rows] = score_pairs(model, x, messages, pairs[:, rows], device)
-        times_scored[rows] += 1
-    assert (times_scored == 1).all() and torch.isfinite(scores).all(), "a pair was not scored exactly once"
-    return scores.numpy()
 
 
 # ---------------------------------------------------------------- baseline
-def baseline_features(x, cols, src, dst):
-    f = x[:, cols].double().numpy()
-    f = np.sign(f) * np.log1p(np.abs(f))  # compresses the heavy tails a linear model can't handle
-    return np.hstack([f[src], f[dst]])
+def node_features(cols):
+    """Feature function: the given node columns of both endpoints."""
+    def features(x, src, dst):
+        f = x[:, cols].double().numpy()
+        f = np.sign(f) * np.log1p(np.abs(f))  # compresses the heavy tails a linear model can't handle
+        return np.hstack([f[src], f[dst]])
+    return features
 
 
-def fit_baseline(train_data, cols, max_pairs, seed):
-    """Logistic regression on the GNN's node features for both endpoints. Train split only."""
+def soma_distance(x, src, dst):
+    """Feature function: soma-to-soma distance in um, the only input."""
+    soma = x[:, SOMA_COLS].double().numpy()
+    return np.linalg.norm(soma[src] - soma[dst], axis=1, keepdims=True) / 1000
+
+
+def fit_baseline(train_data, features, max_pairs, seed):
+    """Logistic regression on features(x, src, dst). Train split only."""
     rng = np.random.default_rng(seed)
     n = train_data.x.size(0)
     pos = train_data.edge_label_index
@@ -95,16 +41,15 @@ def fit_baseline(train_data, cols, max_pairs, seed):
     k = min(pos.size(1), neg.size(1), max_pairs)
     pos = pos[:, rng.choice(pos.size(1), k, replace=False)].numpy()
     neg = neg[:, rng.choice(neg.size(1), k, replace=False)].numpy()
-    features = np.vstack([baseline_features(train_data.x, cols, *pos),
-                          baseline_features(train_data.x, cols, *neg)])
+    inputs = np.vstack([features(train_data.x, *pos), features(train_data.x, *neg)])
     clf = make_pipeline(StandardScaler(), LogisticRegression(max_iter=2000))
-    return clf.fit(features, np.r_[np.ones(k), np.zeros(k)])
+    return clf.fit(inputs, np.r_[np.ones(k), np.zeros(k)])
 
 
-def score_baseline(clf, data, pairs, cols):
+def score_baseline(clf, data, pairs, features):
     src, dst = pairs.numpy()
-    return np.maximum(clf.predict_proba(baseline_features(data.x, cols, src, dst))[:, 1],
-                      clf.predict_proba(baseline_features(data.x, cols, dst, src))[:, 1])
+    return np.maximum(clf.predict_proba(features(data.x, src, dst))[:, 1],
+                      clf.predict_proba(features(data.x, dst, src))[:, 1])
 
 
 # ---------------------------------------------------------------- metrics
@@ -147,7 +92,8 @@ def run_full_evaluation(model, model_path, splits, config, device):
     # The original balanced protocol, code unchanged, for comparison with the paper.
     legacy = run_inductive_evaluation(model, model_path, splits["train"], splits["test"], config, device)
     model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))
-    clf = fit_baseline(splits["train"], cols, config["baseline"]["max_train_pairs"], seed)
+    features = node_features(cols)
+    clf = fit_baseline(splits["train"], features, config["baseline"]["max_train_pairs"], seed)
 
     labels, scores, rows = {}, {}, {}
     for name in ("val", "test"):
@@ -159,7 +105,7 @@ def run_full_evaluation(model, model_path, splits, config, device):
         scores[name] = {
             "GNN": score_gnn(model, data, pairs, fold, cols, device),
             "GNN, no message edges": score_gnn(model, data, pairs, fold, cols, device, use_messages=False),
-            "logistic baseline": score_baseline(clf, data, pairs, cols),
+            "logistic baseline": score_baseline(clf, data, pairs, features),
             "random": np.zeros(pairs.size(1)),  # a constant score ranks nothing, like a random model
         }
 

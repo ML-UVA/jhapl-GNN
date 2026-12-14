@@ -1,9 +1,7 @@
 import argparse
 import json
 import os
-import random
 
-import numpy as np
 import torch
 
 from config import INTERMEDIATE_DIR
@@ -12,6 +10,7 @@ from synapse_gnn.training.train_engine import checkpoint_path, run_training
 from synapse_gnn.evaluation.all_candidates import run_full_evaluation
 from synapse_gnn.evaluation.visualizations import generate_all_visualizations
 from synapse_gnn.data import spatial_split
+from synapse_gnn.utils import require_empty, seed_everything
 
 
 def parse_args():
@@ -24,22 +23,6 @@ def parse_args():
     return parser.parse_args()
 
 
-def seed_everything(seed):
-    """Same seed, same subgraph samples, same numbers: needed to compare runs fairly."""
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-
-
-def require_empty(folder):
-    """Results are never overwritten: every run needs its own output folders."""
-    if os.path.isdir(folder) and os.listdir(folder):
-        raise FileExistsError(f"{folder} already has results. Point the config at a new folder.")
-    os.makedirs(folder, exist_ok=True)
-
-
 def main():
     args = parse_args()
     print(f"Loading configuration from: {args.config}")
@@ -48,6 +31,8 @@ def main():
 
     if config["architecture"]["use_edge_weights"] or config["graph_generation"]["load_edge_weights"]:
         raise NotImplementedError("all_candidates.py does not score edge weights yet; use the Euclidean graph.")
+
+    assert config["training"]["variant"] != "no_messages", "use synapse_gnn.cv for the no_messages variant"
 
     seed_everything(config["seed"])
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
