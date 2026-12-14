@@ -1,6 +1,21 @@
 # Results: leak-free block split
 
-Model metrics: not run yet.
+## Test metrics
+Commit `c6db497`, job 7173621: `sbatch scripts/train_full.slurm`. One seed, one test block. Training took 250 s (whole job 5 min 11 s). Epoch 26 of 36 was chosen (highest val ROC-AUC, 0.867); training stopped after 10 epochs without improvement.
+
+| Model | Real-rate ROC-AUC | Real-rate PR-AUC | Balanced ROC-AUC | Balanced PR-AUC | Precision at val threshold | Recall at val threshold | Precision at best F1 | Recall at best F1 |
+|---|---|---|---|---|---|---|---|---|
+| GNN | 0.828 | 0.174 | 0.827 | 0.836 | 0.268 | 0.293 | 0.259 | 0.306 |
+| GNN, no message edges | 0.828 | 0.183 | 0.828 | 0.837 | 0.281 | 0.281 | 0.269 | 0.298 |
+| logistic baseline | 0.804 | 0.145 | 0.803 | 0.815 | 0.267 | 0.250 | 0.249 | 0.280 |
+| random | 0.500 | 0.017 | 0.500 | 0.500 | 0.017 | 1.000 | 0.017 | 1.000 |
+| legacy protocol (direction-asymmetric) | - | - | 0.838 | 0.850 | - | - | - | - |
+
+Real rate: all 2,675,824 test candidate pairs, 46,708 of them synapses. The best-F1 threshold is picked on test, so it is optimistic; the val threshold is the fair one. The random row flags every pair. The legacy protocol scores balanced samples only and has no val threshold.
+
+- The GNN beats the logistic baseline by a small margin.
+- Message edges do not help on this test block: the same trained model scores as well without them.
+- The old run in `evals_PT_Pipeline_EUC` reported 0.918 ROC-AUC and 0.928 PR-AUC. The legacy row is the closest comparison, but the drop has several causes (no leak, val-chosen checkpoint, deduplicated positives limited to candidates), not separated here.
 
 ## Split
 Built at commit `df85e2d` by `sbatch scripts/split_full.slurm` (job 7173413) with `synapse_gnn/config_full.json`, into `outputs/block_split/full_euc_soma/splits`. Numbers below come from `scripts/verify_split.py`, which shares no code with the split.
