@@ -1,5 +1,73 @@
 # Results: leak-free block split
 
+## 5-fold blocked cross-validation
+Fold f tests block f and validates on block f+1 (mod 5); each fold has its own buffered split, all five passing `scripts/verify_split.py` (job 7174639). Every run selects its checkpoint on val PR-AUC over all val candidate pairs. Within a fold, all 7 models and all 3 seeds score the same test rows (checked by hash). Runs: `sbatch scripts/cv_split.slurm`, then `scripts/cv_run.slurm` on commit `07af8f1`; table from `python -m synapse_gnn.cv report` (report code `623d6d1`), saved in `outputs/block_split/cv/cv_table.md`.
+
+Runs on commit `07af8f1`, 5 folds x 3 seeds. Cells: mean ± std over folds (std over seeds). PR-AUC depends on each test block's positive rate, so compare across folds with lift (PR-AUC / positive rate; random = 1).
+
+| Model | ROC-AUC | PR-AUC (within fold only) | PR-AUC lift | Precision @ val threshold | Recall @ val threshold |
+|---|---|---|---|---|---|
+| GNN (current training) | 0.839 ± 0.015 (0.001) | 0.177 ± 0.037 (0.003) | 10.595 ± 1.019 (0.155) | 0.251 ± 0.021 (0.010) | 0.313 ± 0.084 (0.013) |
+| GNN (dense training) | 0.842 ± 0.015 (0.001) | 0.187 ± 0.042 (0.003) | 11.173 ± 1.255 (0.187) | 0.261 ± 0.022 (0.007) | 0.311 ± 0.084 (0.009) |
+| trained without message edges | 0.840 ± 0.015 (0.001) | 0.183 ± 0.039 (0.002) | 10.943 ± 1.090 (0.126) | 0.261 ± 0.021 (0.006) | 0.304 ± 0.097 (0.007) |
+| logistic baseline | 0.815 ± 0.012 (0.000) | 0.148 ± 0.029 (0.000) | 8.835 ± 0.694 (0.008) | 0.226 ± 0.030 (0.002) | 0.289 ± 0.104 (0.002) |
+| soma distance only | 0.589 ± 0.009 (0.000) | 0.023 ± 0.003 (0.000) | 1.409 ± 0.061 (0.000) | 0.028 ± 0.004 (0.000) | 0.171 ± 0.036 (0.000) |
+| axon length only | 0.763 ± 0.024 (0.000) | 0.126 ± 0.029 (0.000) | 7.485 ± 0.722 (0.005) | 0.207 ± 0.015 (0.001) | 0.279 ± 0.093 (0.001) |
+| random | 0.500 ± 0.000 (0.000) | 0.017 ± 0.003 (0.000) | 1.000 ± 0.000 (0.000) | 0.017 ± 0.003 (0.000) | 1.000 ± 0.000 (0.000) |
+
+PR-AUC lift per fold (mean over seeds), and its mean ± std across folds:
+
+| Model | Test block 0 | Test block 1 | Test block 2 | Test block 3 | Test block 4 | Mean ± std |
+|---|---|---|---|---|---|---|
+| *positive rate* | 1.22% | 1.97% | 1.75% | 1.84% | 1.55% | |
+| GNN (current training) | 9.49 | 9.90 | 10.24 | 11.61 | 11.73 | 10.60 ± 1.02 |
+| GNN (dense training) | 9.70 | 10.70 | 10.50 | 12.38 | 12.58 | 11.17 ± 1.25 |
+| trained without message edges | 9.70 | 10.29 | 10.55 | 12.01 | 12.17 | 10.94 ± 1.09 |
+| logistic baseline | 8.18 | 8.55 | 8.29 | 9.47 | 9.69 | 8.83 ± 0.69 |
+| soma distance only | 1.50 | 1.35 | 1.38 | 1.37 | 1.44 | 1.41 ± 0.06 |
+| axon length only | 6.41 | 7.43 | 7.29 | 8.18 | 8.12 | 7.49 ± 0.72 |
+| random | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 ± 0.00 |
+
+Paired PR-AUC differences, same fold and seed. 'Unseen' leaves out fold 2, whose test block was scored in the single-split run.
+
+| Comparison | All 5 folds: mean ± std over folds (std over seeds) | First better | 4 unseen folds | First better | Conclusion changes? | Changes on lift? |
+|---|---|---|---|---|---|---|
+| GNN (dense training) − trained without message edges | +0.004 ± 0.004 (0.003) | 3 of 5 | +0.005 ± 0.004 (0.003) | 3 of 4 | no | no |
+| GNN (dense training) − logistic baseline | +0.040 ± 0.013 (0.003) | 5 of 5 | +0.040 ± 0.015 (0.003) | 4 of 4 | no | no |
+| GNN (dense training) − soma distance only | +0.164 ± 0.039 (0.003) | 5 of 5 | +0.165 ± 0.045 (0.004) | 4 of 4 | no | no |
+| GNN (dense training) − GNN (current training) | +0.010 ± 0.006 (0.002) | 5 of 5 | +0.011 ± 0.006 (0.002) | 4 of 4 | no | no |
+| trained without message edges − logistic baseline | +0.036 ± 0.010 (0.002) | 5 of 5 | +0.035 ± 0.012 (0.002) | 4 of 4 | no | no |
+
+Raw and lift differences flag a changed conclusion differently for: none.
+
+What the table supports:
+- **The GNN beats the logistic baseline in all 5 folds**: +0.040 PR-AUC for dense training, 5 of 5 folds; lift 11.2 against 8.8.
+- **Soma distance alone is close to random** (lift 1.4), because every candidate pair is already within 100 um. The GNN's +0.164 over it shows how little the candidate filter leaves for distance to explain.
+- **Dense training beats the current training** by +0.010 PR-AUC, 5 of 5 folds. Training at the density used at evaluation helps a little.
+- **Message edges add almost nothing.** Dense minus no-message is +0.004 ± 0.004 across folds, better in 3 of 5 folds (equal lift in block 0, slightly lower in block 2), about the size of the seed-to-seed spread (0.003). Most of the GNN's gain over the baseline comes from training a nonlinear model on node features, not from the graph.
+- **Leaving out block 2 changes no conclusion**, on raw PR-AUC or on lift.
+- **Lift still varies by region.** It rises from block 0 to block 4 for every learned model (dense: 9.7 to 12.6), after dividing out the positive rate, so some test regions are easier than others.
+
+GPU for each run (from SLURM records; the six runs first placed on GTX 1080 Ti nodes crashed and were rerun, their partial logs kept in `outputs/block_split/cv_failed_7174640/`):
+
+| Task | Fold | Seed | SLURM job | Node | GPU | Wall time |
+|---|---|---|---|---|---|---|
+| 0 | 0 | 0 | 7174640_0 | jaguar02 | A16 | 11:34 |
+| 1 | 0 | 1 | 7174640_1 | jaguar05 | Quadro RTX 4000 | 12:54 |
+| 2 | 0 | 2 | 7174684_2 | adriatic01 | Quadro RTX 4000 | 16:21 |
+| 3 | 1 | 0 | 7174689_3 | jaguar02 | A16 | 9:08 |
+| 4 | 1 | 1 | 7174689_4 | jaguar05 | Quadro RTX 4000 | 15:08 |
+| 5 | 1 | 2 | 7174689_5 | jaguar02 | A16 | 9:28 |
+| 6 | 2 | 0 | 7174689_6 | jaguar05 | Quadro RTX 4000 | 11:25 |
+| 7 | 2 | 1 | 7174689_7 | jaguar02 | A16 | 9:11 |
+| 8 | 2 | 2 | 7174640_8 | adriatic01 | Quadro RTX 4000 | 10:34 |
+| 9 | 3 | 0 | 7174640_9 | adriatic01 | Quadro RTX 4000 | 11:35 |
+| 10 | 3 | 1 | 7174640_10 | adriatic01 | Quadro RTX 4000 | 11:50 |
+| 11 | 3 | 2 | 7174640_11 | adriatic01 | Quadro RTX 4000 | 14:15 |
+| 12 | 4 | 0 | 7174640_12 | adriatic01 | Quadro RTX 4000 | 12:44 |
+| 13 | 4 | 1 | 7174640_13 | adriatic01 | Quadro RTX 4000 | 10:22 |
+| 14 | 4 | 2 | 7174640_14 | jaguar02 | A16 | 9:02 |
+
 ## Single-split test metrics
 This run picked its checkpoint on balanced val ROC-AUC. Later runs use real-rate val PR-AUC, so reproduce it at its own commit.
 
@@ -50,7 +118,12 @@ An earlier version (`outputs/block_split/full_euc/splits`) applied the buffer to
 - **Distance is not tissue separation.** Centroids and somas are at least 50 um apart between splits, but axons and dendrites reach much further, so branches from different splits can share tissue.
 - **Only 34% of synapse pairs are evaluated.** The candidate graph links somas within 100 um. The other 66% of synapse pairs are longer than that and are out of scope.
 - **Labels may be incomplete.** A real synapse missing from the data counts as a negative.
-- **One test block.** There is no error bar until the run is repeated with other test blocks.
+- **One test block (single-split run only).** The cross-validation repeats it over all five blocks.
+- **Folds are not independent.** Each block is in the training set of three folds, so the std over folds is a spread, not a confidence interval.
+- **Block 2 was looked at before the CV.** Nothing was tuned on its scores, but its single-split result prompted the dense variant. The report shows every comparison without it; no conclusion changes.
+- **Precision and PR-AUC depend on the positive rate** (1.22% to 1.97% across test blocks). Compare folds with lift; precision at the val threshold is shown raw and is not comparable across folds.
+- **Some runs hit the 50-epoch cap.** 10 of 45 trained models stopped at the cap, 7 of them dense, with their best epoch at 42 to 50, so they may still have been improving. This would understate dense training most.
+- **Two GPU types.** 5 runs used an A16 and 10 a Quadro RTX 4000. Within a fold, lift on the A16 runs differed from the fold mean by -0.04 (current), -0.04 (dense) and +0.03 (no message edges), against a seed-to-seed spread of 0.11 to 0.16. GPU type is mixed up with seed (the A16 runs are seed 0 in folds 0 and 1, seed 2 in folds 1 and 4, seed 1 in fold 2; fold 3 ran only on the RTX 4000), so a small effect cannot be ruled out.
 - **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges. Compare the baseline with the "GNN, no message edges" row.
 - **Message graph density differs.** The single-split run trains with 0.25 message edges per neuron but is evaluated with 2.27, about 9x more. The "dense" training variant in the cross-validation fixes this (2.23 per neuron).
 - **The chosen epoch is partly noise.** In the single-split run, val ROC-AUC moved by 0.004 on average from one epoch to the next (up to 0.013), and balanced val PR-AUC by 0.005 (up to 0.014). From epoch 14 on, both had a standard deviation of about 0.004, with no clear trend. Part of this is the random val sample; later runs validate on a fixed set of all val candidate pairs.
