@@ -44,7 +44,7 @@ What the table supports:
 - **The GNN beats the logistic baseline in all 5 folds**: +0.040 PR-AUC for dense training, 5 of 5 folds; lift 11.2 against 8.8.
 - **Soma distance alone is close to random** (lift 1.4), because every candidate pair is already within 100 um. The GNN's +0.164 over it shows how little the candidate filter leaves for distance to explain.
 - **Dense training beats the current training** by +0.010 PR-AUC, 5 of 5 folds. Training at the density used at evaluation helps a little.
-- **Message edges add almost nothing.** Dense minus no-message is +0.004 ± 0.004 across folds, better in 3 of 5 folds (equal lift in block 0, slightly lower in block 2), about the size of the seed-to-seed spread (0.003). Most of the GNN's gain over the baseline comes from training a nonlinear model on node features, not from the graph.
+- **Message passing over known nearby synapses adds almost nothing.** The GNN's message edges are half the known synapses in the region, not the Euclidean candidate edges; the Euclidean graph only decides which pairs are scored and drawn as negatives. Dense minus no-message is +0.004 ± 0.004 across folds, better in 3 of 5 folds (equal lift in block 0, slightly lower in block 2), about the size of the seed-to-seed spread (0.003). Most of the GNN's gain over the baseline comes from training a nonlinear model on node features, not from passing messages over known synapses. Message passing over a different graph (for example every ADP edge) was not tested.
 - **Leaving out block 2 changes no conclusion**, on raw PR-AUC or on lift.
 - **Lift still varies by region.** It rises from block 0 to block 4 for every learned model (dense: 9.7 to 12.6), after dividing out the positive rate, so some test regions are easier than others.
 
@@ -84,7 +84,7 @@ Commit `c6db497`, job 7173621: `sbatch scripts/train_full.slurm`. One seed, one 
 Real rate: all 2,675,824 test candidate pairs, 46,708 of them synapses. The best-F1 threshold is picked on test, so it is optimistic; the val threshold is the fair one. The random row flags every pair. The legacy protocol scores balanced samples only and has no val threshold.
 
 - The GNN beats the logistic baseline by a small margin.
-- Message edges do not help on this test block: the same trained model scores as well without them.
+- Message edges (half the known synapses, not the Euclidean candidates) do not help on this test block: the same trained model scores as well without them.
 - The old run in `evals_PT_Pipeline_EUC` reported 0.918 ROC-AUC and 0.928 PR-AUC. The legacy row is the closest comparison, but the drop has several causes (no leak, val-chosen checkpoint, deduplicated positives limited to candidates), not separated here.
 
 ## Split
@@ -124,7 +124,10 @@ An earlier version (`outputs/block_split/full_euc/splits`) applied the buffer to
 - **Precision and PR-AUC depend on the positive rate** (1.22% to 1.97% across test blocks). Compare folds with lift; precision at the val threshold is shown raw and is not comparable across folds.
 - **Some runs hit the 50-epoch cap.** 10 of 45 trained models stopped at the cap, 7 of them dense, with their best epoch at 42 to 50, so they may still have been improving. This would understate dense training most.
 - **Two GPU types.** 5 runs used an A16 and 10 a Quadro RTX 4000. Within a fold, lift on the A16 runs differed from the fold mean by -0.04 (current), -0.04 (dense) and +0.03 (no message edges), against a seed-to-seed spread of 0.11 to 0.16. GPU type is mixed up with seed (the A16 runs are seed 0 in folds 0 and 1, seed 2 in folds 1 and 4, seed 1 in fold 2; fold 3 ran only on the RTX 4000), so a small effect cannot be ruled out.
-- **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges. Compare the baseline with the "GNN, no message edges" row.
+- **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges (the Euclidean candidate edges are never message edges). Compare the baseline with the "GNN, no message edges" row.
 - **Message graph density differs.** The single-split run trains with 0.25 message edges per neuron but is evaluated with 2.27, about 9x more. The "dense" training variant in the cross-validation fixes this (2.23 per neuron).
 - **The chosen epoch is partly noise.** In the single-split run, val ROC-AUC moved by 0.004 on average from one epoch to the next (up to 0.013), and balanced val PR-AUC by 0.005 (up to 0.014). From epoch 14 on, both had a standard deviation of about 0.004, with no clear trend. Part of this is the random val sample; later runs validate on a fixed set of all val candidate pairs.
 - **Noisy negatives in GNN training.** Negatives are random candidates, so about 1.6% of them are real synapses. The baselines exclude these.
+
+## Future work
+- **ADP edges as the message graph (option i).** Pass messages over every ADP edge inside a split, instead of over known synapses. Not run: a train split has 40 to 61 million directed ADP edges (about 1,000 to 1,600 per neuron, against 2 to 3 synapse messages), so the second GraphConv layer alone would hold about 61M x 64 floats = 16 GB of messages before backpropagation. That needs a 40 GB or larger GPU (A40, A100, H100) or neighbour sampling, which would change training.
