@@ -27,8 +27,8 @@ AXON_LENGTH_COL = 1
 NAMES = {"sampled": "GNN (current training)", "dense": "GNN (dense training)",
          "no_messages": "trained without message edges"}
 MODELS = [*NAMES.values(), "logistic baseline", "soma distance only", "axon length only", "random"]
-METRICS = {"roc_auc": "ROC-AUC", "pr_auc": "PR-AUC", "precision": "Precision @ val threshold",
-           "recall": "Recall @ val threshold"}
+METRICS = {"roc_auc": "ROC-AUC", "pr_auc": "PR-AUC (within fold only)", "lift": "PR-AUC lift",
+           "precision": "Precision @ val threshold", "recall": "Recall @ val threshold"}
 COMPARISONS = [("GNN (dense training)", "trained without message edges"),
                ("GNN (dense training)", "logistic baseline"),
                ("GNN (dense training)", "soma distance only"),
@@ -121,6 +121,20 @@ def spread(values):
     return (values.mean(), values.mean(axis=1).std(ddof=1), np.sqrt(values.var(axis=1, ddof=1).mean()))
 
 
+def positive_rate(result):
+    """The test fold's share of positives. Every model in a run scores the same rows."""
+    counts = {(m["rows"], m["positives"]) for m in result["metrics"].values()}
+    assert len(counts) == 1, f"models scored different rows: {counts}"
+    rows, positives = counts.pop()
+    return positives / rows
+
+
+def lift(result, model):
+    """PR-AUC divided by the positive rate: 1 is random. PR-AUC alone rises with the positive
+    rate, which differs between test blocks, so only lift is compared across folds."""
+    return result["metrics"][model]["pr_auc"] / positive_rate(result)
+
+
 def compare(diff, seen_block):
     """diff [folds, seeds] of paired differences. Summarizes all folds and the folds whose
     test block was never looked at, and flags a conclusion that changes between the two:
@@ -155,32 +169,44 @@ def report(config):
     results = load_results(config)
 
     def grid(model, metric):
+        if metric == "lift":
+            return [[lift(r, model) for r in row] for row in results]
         return [[r["metrics"][model][metric] for r in row] for row in results]
 
-    lines = [f"Commit `{results[0][0]['commit'][:7]}`, {len(results)} folds x {len(results[0])} seeds. "
-             "Cells: mean ± std over folds (std over seeds).", "",
+    lines = [f"Runs on commit `{results[0][0]['commit'][:7]}`, {len(results)} folds x {len(results[0])} seeds. "
+             "Cells: mean ± std over folds (std over seeds). PR-AUC depends on each test block's positive "
+             "rate, so compare across folds with lift (PR-AUC / positive rate; random = 1).", "",
              "| Model | " + " | ".join(METRICS.values()) + " |", "|---" * (len(METRICS) + 1) + "|"]
     for m in MODELS:
         cells = ["{:.3f} ± {:.3f} ({:.3f})".format(*spread(grid(m, k))) for k in METRICS]
         lines.append(f"| {m} | " + " | ".join(cells) + " |")
 
-    lines += ["", "PR-AUC per fold (mean over seeds):", "",
-              "| Model | " + " | ".join(f"Test block {f}" for f in range(len(results))) + " |",
-              "|---" * (len(results) + 1) + "|"]
+    lines += ["", "PR-AUC lift per fold (mean over seeds), and its mean ± std across folds:", "",
+              "| Model | " + " | ".join(f"Test block {f}" for f in range(len(results))) + " | Mean ± std |",
+              "|---" * (len(results) + 2) + "|",
+              "| *positive rate* | " + " | ".join(f"{positive_rate(row[0]):.2%}" for row in results) + " | |"]
     for m in MODELS:
-        lines.append(f"| {m} | " + " | ".join(f"{np.mean(v):.3f}" for v in grid(m, "pr_auc")) + " |")
+        per_fold = np.mean(grid(m, "lift"), axis=1)
+        lines.append(f"| {m} | " + " | ".join(f"{v:.2f}" for v in per_fold)
+                     + f" | {per_fold.mean():.2f} ± {per_fold.std(ddof=1):.2f} |")
 
     seen = config["cv"]["seen_test_block"]
     k = len(results)
     lines += ["", f"Paired PR-AUC differences, same fold and seed. 'Unseen' leaves out fold {seen}, whose "
               "test block was scored in the single-split run.", "",
               f"| Comparison | All {k} folds: mean ± std over folds (std over seeds) | First better | "
-              f"{k - 1} unseen folds | First better | Conclusion changes? |", "|---" * 6 + "|"]
+              f"{k - 1} unseen folds | First better | Conclusion changes? | Changes on lift? |", "|---" * 7 + "|"]
+    disagree = []
     for a, b in COMPARISONS:
         c = compare(np.array(grid(a, "pr_auc")) - np.array(grid(b, "pr_auc")), seen)
-        lines.append("| {} − {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {} |"
+        on_lift = compare(np.array(grid(a, "lift")) - np.array(grid(b, "lift")), seen)["changes"]
+        if on_lift != c["changes"]:
+            disagree.append(f"{a} − {b}")
+        lines.append("| {} − {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {} | {} |"
                      .format(a, b, *c["all"], c["wins_all"], k, *c["unseen"], c["wins_unseen"], k - 1,
-                             "**YES**" if c["changes"] else "no"))
+                             "**YES**" if c["changes"] else "no", "**YES**" if on_lift else "no"))
+    lines += ["", "Raw and lift differences flag a changed conclusion differently for: "
+              + (", ".join(disagree) if disagree else "none.")]
     text = "\n".join(lines) + "\n"
     path = os.path.join(config["cv"]["out_dir"], "cv_table.md")
     with open(path, "x") as f:  # "x" fails if the file exists

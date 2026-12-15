@@ -68,6 +68,14 @@ def test_cv_end_to_end(finished, tmp_path):
     text = cv.report(finished)
     assert all(m in text for m in cv.MODELS)
     assert "4 unseen folds" in text and text.count("| GNN (dense training) − ") == 4
+    assert "PR-AUC lift" in text and "*positive rate*" in text
+    for row in results:
+        for r in row:
+            rate = r["metrics"]["random"]["positives"] / r["metrics"]["random"]["rows"]
+            assert cv.positive_rate(r) == pytest.approx(rate)
+            assert cv.lift(r, "random") == pytest.approx(1.0)
+            for m in cv.MODELS:
+                assert cv.lift(r, m) == pytest.approx(r["metrics"][m]["pr_auc"] / rate)
     with pytest.raises(FileExistsError):
         cv.report(finished)
     with pytest.raises(FileExistsError):
@@ -80,6 +88,10 @@ def test_cv_end_to_end(finished, tmp_path):
         path.write_text(json.dumps({**good, key: value}))
         with pytest.raises(AssertionError, match=message):
             cv.load_results(finished)
+    bad = json.loads(json.dumps(good))
+    bad["metrics"]["random"]["rows"] += 1
+    with pytest.raises(AssertionError, match="different rows"):
+        cv.positive_rate(bad)
     path.unlink()
     with pytest.raises(FileNotFoundError):
         cv.load_results(finished)
