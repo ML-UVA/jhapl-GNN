@@ -28,6 +28,23 @@ def test_spread_separates_folds_from_seeds():
     assert cv.spread(seeds_differ) == pytest.approx((2, 0, np.sqrt(2)))
 
 
+def test_compare_leaves_out_the_seen_block_and_flags_changed_conclusions():
+    # The first model wins clearly in 4 folds; fold 2 alone carries a large loss.
+    diff = [[0.01, 0.01], [0.01, 0.01], [-0.2, -0.2], [0.01, 0.01], [0.01, 0.01]]
+    c = cv.compare(diff, seen_block=2)
+    assert c["all"][0] == pytest.approx(-0.032) and c["unseen"][0] == pytest.approx(0.01)
+    assert (c["wins_all"], c["wins_unseen"]) == (4, 4) and c["changes"]  # sign flips
+    # Same sign, but fold 2 was the only loss: "wins every fold" holds only without it, so flag it.
+    # When neither wins everywhere (3 of 5, 3 of 4), nothing changes.
+    c = cv.compare([[0.03, 0.03], [0.03, 0.03], [-0.01, -0.01], [0.03, 0.03], [0.03, 0.03]], 2)
+    assert (c["wins_all"], c["wins_unseen"]) == (4, 4) and c["changes"] is True
+    c = cv.compare([[0.03, 0.03], [0.03, 0.03], [-0.01, -0.01], [0.03, 0.03], [-0.01, -0.01]], 2)
+    assert c["changes"] is False
+    assert cv.compare([[0.01, 0.01]] * 5, 2)["changes"] is False
+    with pytest.raises(AssertionError, match="not a fold"):
+        cv.compare(diff, seen_block=7)
+
+
 @pytest.fixture
 def finished(config, monkeypatch):
     """A full tiny CV: 5 folds x 2 seeds, on a fake clean commit."""
@@ -50,6 +67,7 @@ def test_cv_end_to_end(finished, tmp_path):
 
     text = cv.report(finished)
     assert all(m in text for m in cv.MODELS)
+    assert "4 unseen folds" in text and text.count("| GNN (dense training) − ") == 4
     with pytest.raises(FileExistsError):
         cv.report(finished)
     with pytest.raises(FileExistsError):

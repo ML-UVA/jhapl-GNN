@@ -58,7 +58,7 @@ def config(volume, sp, tmp_path):
         "architecture": {"hidden_dim": 8, "selected_features": list(range(8)), "use_edge_weights": False},
         "training": {"epochs": 2, "learning_rate": 0.01, "steps_per_epoch": 2, "train_node_sample_size": 3000,
                      "variant": "sampled", "targets_per_step": 50},
-        "cv": {"out_dir": str(tmp_path / "cv"), "seeds": [0, 1]},
+        "cv": {"out_dir": str(tmp_path / "cv"), "seeds": [0, 1], "seen_test_block": 2},
         "evaluation": {"test_node_sample_size": 3000, "test_aggregation_runs": 1},
         "baseline": {"max_train_pairs": 1000},
     }

@@ -66,6 +66,7 @@
     },
     "cv": {
         "out_dir": "outputs/block_split/cv",
+        "seen_test_block": 2,
         "seeds": [
             0,
             1,

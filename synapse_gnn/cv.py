@@ -30,6 +30,8 @@ MODELS = [*NAMES.values(), "logistic baseline", "soma distance only", "axon leng
 METRICS = {"roc_auc": "ROC-AUC", "pr_auc": "PR-AUC", "precision": "Precision @ val threshold",
            "recall": "Recall @ val threshold"}
 COMPARISONS = [("GNN (dense training)", "trained without message edges"),
+               ("GNN (dense training)", "logistic baseline"),
+               ("GNN (dense training)", "soma distance only"),
                ("GNN (dense training)", "GNN (current training)"),
                ("trained without message edges", "logistic baseline")]
 
@@ -119,6 +121,20 @@ def spread(values):
     return (values.mean(), values.mean(axis=1).std(ddof=1), np.sqrt(values.var(axis=1, ddof=1).mean()))
 
 
+def compare(diff, seen_block):
+    """diff [folds, seeds] of paired differences. Summarizes all folds and the folds whose
+    test block was never looked at, and flags a conclusion that changes between the two:
+    the sign of the mean flips, or the first model stops winning in every fold."""
+    diff = np.asarray(diff, dtype=float)
+    unseen = diff[[f for f in range(len(diff)) if f != seen_block]]
+    assert len(unseen) == len(diff) - 1, f"seen block {seen_block} is not a fold"
+    wins_all, wins_unseen = (int((d.mean(axis=1) > 0).sum()) for d in (diff, unseen))
+    changes = (np.sign(diff.mean()) != np.sign(unseen.mean())
+               or (wins_all in (0, len(diff))) != (wins_unseen in (0, len(unseen))))
+    return {"all": spread(diff), "unseen": spread(unseen), "wins_all": wins_all, "wins_unseen": wins_unseen,
+            "changes": bool(changes)}
+
+
 def load_results(config):
     """results[fold][seed]. Fails unless every run exists, on one clean commit and the same rows."""
     folds, seeds = range(config["spatial_split"]["num_blocks"]), config["cv"]["seeds"]
@@ -154,12 +170,17 @@ def report(config):
     for m in MODELS:
         lines.append(f"| {m} | " + " | ".join(f"{np.mean(v):.3f}" for v in grid(m, "pr_auc")) + " |")
 
-    lines += ["", "Paired PR-AUC differences, same fold and seed:", "",
-              "| Comparison | Mean ± std over folds (std over seeds) | Folds where the first is better |", "|---|---|---|"]
+    seen = config["cv"]["seen_test_block"]
+    k = len(results)
+    lines += ["", f"Paired PR-AUC differences, same fold and seed. 'Unseen' leaves out fold {seen}, whose "
+              "test block was scored in the single-split run.", "",
+              f"| Comparison | All {k} folds: mean ± std over folds (std over seeds) | First better | "
+              f"{k - 1} unseen folds | First better | Conclusion changes? |", "|---" * 6 + "|"]
     for a, b in COMPARISONS:
-        diff = np.array(grid(a, "pr_auc")) - np.array(grid(b, "pr_auc"))
-        lines.append("| {} − {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} |".format(
-            a, b, *spread(diff), int((diff.mean(axis=1) > 0).sum()), len(diff)))
+        c = compare(np.array(grid(a, "pr_auc")) - np.array(grid(b, "pr_auc")), seen)
+        lines.append("| {} − {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {:+.3f} ± {:.3f} ({:.3f}) | {} of {} | {} |"
+                     .format(a, b, *c["all"], c["wins_all"], k, *c["unseen"], c["wins_unseen"], k - 1,
+                             "**YES**" if c["changes"] else "no"))
     text = "\n".join(lines) + "\n"
     path = os.path.join(config["cv"]["out_dir"], "cv_table.md")
     with open(path, "x") as f:  # "x" fails if the file exists
