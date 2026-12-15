@@ -162,6 +162,12 @@ def report(config):
              "| *positive rate* | " + " | ".join(f"{cv.positive_rate(row[0]):.2%}" for row in results) + " | | | |",
              "| *train message edges without ADP* | "
              + " | ".join(f"{row[0]['message_edges_without_adp']['train']:.1%}" for row in results) + " | | | |"]
+    for name in (ADP_GNN, ADP_DECODER):  # negatives are not cleaned of known synapses; how often they were one
+        for key, what in (("negatives_known_synapse_share", "known synapses"),
+                          ("negatives_message_edge_share", "current message edges")):
+            lines.append(f"| *{name}: train negatives that are {what}* | "
+                         + " | ".join(f"{np.mean([r['training'][name][key] for r in row]):.2%}" for row in results)
+                         + " | | | |")
     for m in MODELS:
         lift = np.mean(grid(m, "lift"), axis=1)
         roc = np.mean(grid(m, "roc_auc"), axis=1)

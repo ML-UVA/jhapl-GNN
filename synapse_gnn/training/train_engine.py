@@ -109,7 +109,14 @@ def train_step(model, x_global, edge_index_train, cands_train, optimizer, device
     loss.backward(); optimizer.step()
     return loss.item()
 
-def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages):
+def negative_noise(negatives, pos, messages, n):
+    """(known, message, drawn): how many drawn negatives are known train synapses, how many are
+    this step's message edges, and how many were drawn. Only counts; never changes the draw."""
+    keys = pair_keys(negatives, n)
+    return (int(torch.isin(keys, pair_keys(pos, n)).sum()), int(torch.isin(keys, pair_keys(messages, n)).sum()),
+            keys.numel())
+
+def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages, noise=None):
     """One step on ALL train neurons, set up exactly like the evaluation.
 
     A random half of the train synapses are message edges and the targets come from
@@ -125,6 +132,8 @@ def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages)
     k = target_pos.size(1)
     # Like train_step, negatives are random candidates, so about 1.6% of them are real synapses.
     target_neg = cands[:, torch.randint(cands.size(1), (k,), device=cands.device)]
+    if noise is not None:
+        noise.append(negative_noise(target_neg, pos, messages, x.size(0)))
 
     z = model.encode(x, messages)
     logits = model.decode(z, torch.cat([target_pos, target_neg], dim=1))
@@ -134,7 +143,7 @@ def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages)
     optimizer.step()
     return loss.item()
 
-def adp_region_step(model, x, pos, adp, optimizer, num_targets, use_messages):
+def adp_region_step(model, x, pos, adp, optimizer, num_targets, use_messages, noise=None):
     """full_region_step for the ADP model (option ii).
 
     The message edges are drawn exactly as in full_region_step (a random half of the train
@@ -153,6 +162,8 @@ def adp_region_step(model, x, pos, adp, optimizer, num_targets, use_messages):
     neg_idx = torch.randint(adp.cands.size(1), (k,), device=pos.device)
     target_s = torch.cat([adp.pos_s[target_idx], adp.cand_s[neg_idx]])
     assert not torch.isnan(target_s).any(), "a training target has no ADP value"
+    if noise is not None:
+        noise.append(negative_noise(adp.cands[:, neg_idx], pos, pos[:, msg_idx], x.size(0)))
 
     z = model.encode(x, pos[:, msg_idx], edge_weight=adp.msg_weight[msg_idx])
     logits = model.decode(z, torch.cat([pos[:, target_idx], adp.cands[:, neg_idx]], dim=1), explicit_weight=target_s)
@@ -198,6 +209,7 @@ def run_training(model, train_data, val_data, config, device, adp=None):
     x = train_data.x[:, cols].to(device)
     weights = train_data.edge_attr.squeeze(-1) if train_data.edge_attr is not None else None
 
+    noise = []  # (known, message, drawn) per step, for the region steps; sampled does not log it
     if variant == "sampled":
         def step():
             return train_step(model, x, train_data.edge_label_index, train_data.edge_index, optimizer, device,
@@ -208,13 +220,15 @@ def run_training(model, train_data, val_data, config, device, adp=None):
         train_adp = type(adp["train"])(**{k: v.to(device) for k, v in vars(adp["train"]).items()})
 
         def step():
-            return adp_region_step(model, x, pos, train_adp, optimizer, cfg["targets_per_step"], use_messages)
+            return adp_region_step(model, x, pos, train_adp, optimizer, cfg["targets_per_step"], use_messages,
+                                   noise=noise)
     else:
         assert weights is None, f"variant '{variant}' does not use edge weights"
         pos, cands = train_data.edge_label_index.to(device), train_data.edge_index.to(device)
 
         def step():
-            return full_region_step(model, x, pos, cands, optimizer, cfg["targets_per_step"], use_messages)
+            return full_region_step(model, x, pos, cands, optimizer, cfg["targets_per_step"], use_messages,
+                                    noise=noise)
 
     # Fixed rows and folds: every epoch, model and seed is validated on the same task.
     val_pairs, val_labels = build_rows(val_data)
@@ -264,6 +278,11 @@ def run_training(model, train_data, val_data, config, device, adp=None):
     summary = {"variant": variant, "chosen_epoch": best_epoch, "chosen_by": "highest real-rate val PR-AUC",
                "val_pr_auc": float(best_pr_auc), "epochs_run": epoch, "stop_reason": stop_reason,
                "training_seconds": round(time.perf_counter() - train_start, 1)}
+    if noise:
+        # Negatives are drawn without removing known synapses; these shares say how often that happened.
+        known, message, drawn = (sum(c) for c in zip(*noise))
+        summary.update(negatives_drawn=drawn, negatives_known_synapse_share=known / drawn,
+                       negatives_message_edge_share=message / drawn)
     with open(os.path.join(model_out, "training_summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))

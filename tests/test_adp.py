@@ -183,6 +183,8 @@ def test_adp_cv_end_to_end(config, volume, tmp_path, monkeypatch):
         for name, c in r["euclidean_check"].items():
             assert abs(c["rescored_pr_auc"] - c["recorded_pr_auc"]) < adp_cv.RESCORE_TOLERANCE, name
         assert set(r["training"]) == {adp_cv.ADP_GNN, adp_cv.ADP_DECODER}
+        for t in r["training"].values():
+            assert 0 <= t["negatives_message_edge_share"] <= t["negatives_known_synapse_share"] < 1
         assert 0 < r["message_edges_without_adp"]["train"] < 1
 
     text = adp_cv.report(config)
@@ -218,3 +220,80 @@ def test_rescoring_stops_when_a_recorded_pr_auc_is_changed(config, volume, tmp_p
         json.dump(recorded, f)
     with pytest.raises(AssertionError, match="does not match its recorded"):
         adp_cv.run(config, 0, 0, "cpu")
+
+
+def test_adp_training_negatives_come_only_from_shared_pairs(fold0):
+    """Shared pair = a train candidate edge that has an ADP value. Checked against the raw table,
+    first for the pool negatives are drawn from, then for every negative actually drawn."""
+    splits, keys, values, _, inputs = fold0
+    train, a = splits["train"], inputs["train"]
+    n = train.x.size(0)
+    is_candidate = lambda e: torch.isin(pair_keys(e, n), pair_keys(train.edge_index, n))
+    has_adp = lambda e: ~torch.isnan(adp.lookup(keys, values, e, n))
+    assert is_candidate(a.cands).all() and has_adp(a.cands).all(), "the negative pool has a non-shared pair"
+
+    torch.manual_seed(0)
+    model = Spy(8, 8, use_edge_weights=True)
+    x, pos = train.x[:, :8], train.edge_label_index
+    for _ in range(20):
+        te.adp_region_step(model, x, pos, a, torch.optim.Adam(model.parameters()), 50, True)
+        drawn, _ = model.decoded[-1]
+        negatives = drawn[:, drawn.size(1) // 2:]  # decode gets [targets, negatives], k of each
+        assert is_candidate(negatives).all() and has_adp(negatives).all(), "a negative is not a shared pair"
+
+
+@pytest.mark.parametrize("use_adp", [False, True])
+def test_negative_noise_is_counted_without_changing_training(fold0, use_adp):
+    """Logging the share of negatives that are known synapses or message edges must not change a
+    single draw: same seed, same loss and weights with and without it. The counts match a recount."""
+    splits, _, _, _, inputs = fold0
+    train = splits["train"]
+    x, pos, n = train.x[:, :8], train.edge_label_index, train.x.size(0)
+
+    def steps(noise):
+        torch.manual_seed(0)
+        model = Spy(8, 8, use_edge_weights=use_adp)
+        opt = torch.optim.Adam(model.parameters())
+        losses = []
+        for _ in range(5):
+            if use_adp:
+                losses.append(te.adp_region_step(model, x, pos, inputs["train"], opt, 50, True, noise=noise))
+            else:
+                losses.append(te.full_region_step(model, x, pos, train.edge_index, opt, 50, True, noise=noise))
+        return model, losses
+
+    noise = []
+    logged, losses = steps(noise)
+    plain, plain_losses = steps(None)
+    assert losses == plain_losses
+    assert all(torch.equal(p, q) for p, q in zip(logged.parameters(), plain.parameters()))
+    assert len(noise) == 5 and sum(c[0] for c in noise) > 0  # the toy volume does draw some synapses
+    for (known, message, drawn), (messages, _), (decoded, _) in zip(noise, logged.encoded, logged.decoded):
+        negatives = decoded[:, decoded.size(1) // 2:]
+        keys = pair_keys(negatives, n)
+        assert drawn == negatives.size(1)
+        assert known == int(torch.isin(keys, pair_keys(pos, n)).sum())
+        assert message == int(torch.isin(keys, pair_keys(messages, n)).sum()) <= known
+
+
+def test_negative_noise_script_matches_its_expectation(config, volume, tmp_path, monkeypatch):
+    """scripts/negative_noise.py: replayed shares agree with the exact expectation, the no-message
+    variant has no message-edge negatives, and the output is never overwritten."""
+    import runpy
+    import sys
+    config = {**config, "cv": {**config["cv"], "seeds": [0]}}
+    ss.generate_spatial_masks_and_stitch(cv.fold_config(config, 0))
+    cv.run(config, 0, 0, "cpu")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(config))
+    argv = ["negative_noise.py", "--config", str(path), "--fold", "0", "--out", str(tmp_path / "noise")]
+    monkeypatch.setattr(sys, "argv", argv)
+    runpy.run_path("scripts/negative_noise.py", run_name="__main__")
+    runs = json.loads((tmp_path / "noise" / "fold0.json").read_text())["runs"]
+    for name, r in runs.items():
+        assert r["replayed_known_synapse_share"] == pytest.approx(r["expected_known_synapse_share"], abs=0.02)
+        assert r["replayed_message_edge_share"] == pytest.approx(r["expected_message_edge_share"], abs=0.02)
+    assert runs["seed0/no_messages"]["replayed_message_edge_share"] == 0
+    assert runs["seed0/dense"]["expected_known_synapse_share"] > 0
+    with pytest.raises(AssertionError, match="never overwritten"):
+        runpy.run_path("scripts/negative_noise.py", run_name="__main__")
