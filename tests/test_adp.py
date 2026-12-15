@@ -192,3 +192,29 @@ def test_adp_cv_end_to_end(config, volume, tmp_path, monkeypatch):
         adp_cv.report(config)
     with pytest.raises(FileExistsError):
         adp_cv.run(config, 0, 0, "cpu")
+
+
+@pytest.mark.parametrize("model, shift", [("GNN (dense training)", 0.0021),
+                                          ("trained without message edges", 0.0021),
+                                          ("logistic baseline", 2e-6)])
+def test_rescoring_stops_when_a_recorded_pr_auc_is_changed(config, volume, tmp_path, model, shift):
+    """adp_cv.run re-scores the Euclidean checkpoints and the baseline; a recorded value just
+    outside its tolerance (2e-3 for the GNNs, 1e-6 for the baseline) must stop the run."""
+    config = {**config, "cv": {**config["cv"], "seeds": [0]}}
+    ids = json.loads(open(f"{config['paths']['data_dir']}/node_mapping.json").read())
+    source = tmp_path / "adp_data.pkl"
+    with open(source, "wb") as f:
+        pickle.dump(make_adp_dict(volume, ids), f)
+    config["adp"] = {"source": str(source), "node_ids": f"{config['paths']['data_dir']}/node_mapping.json",
+                     "table": str(tmp_path / "adp" / "adp_pairs.pt"), "out_dir": str(tmp_path / "adp_cv")}
+    adp_cv.prep(config)
+    ss.generate_spatial_masks_and_stitch(cv.fold_config(config, 0))
+    cv.run(config, 0, 0, "cpu")
+    path = f"{config['cv']['out_dir']}/fold0/seed0/result.json"
+    with open(path) as f:
+        recorded = json.load(f)
+    recorded["metrics"][model]["pr_auc"] += shift
+    with open(path, "w") as f:
+        json.dump(recorded, f)
+    with pytest.raises(AssertionError, match="does not match its recorded"):
+        adp_cv.run(config, 0, 0, "cpu")

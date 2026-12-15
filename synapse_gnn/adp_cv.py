@@ -35,6 +35,7 @@ COMPARISONS = [(ADP_GNN, EUC_GNN),        # ADP information, same message edges
                (ADP_GNN, ADP_DECODER),    # ADP-weighted messages
                (ADP_DECODER, ADP_VALUE)]  # does the model add anything beyond the raw value
 RESCORE_TOLERANCE = 2e-3  # GPU scatter sums are not bit-reproducible
+BASELINE_TOLERANCE = 1e-6  # sklearn on CPU with a fixed seed: must reproduce exactly
 
 
 def sha256(path):
@@ -106,7 +107,8 @@ def run(config, fold, seed, device):
     full = ac.score_baseline(clf, splits["test"], pairs, features)
     checks["logistic baseline"] = {"recorded_pr_auc": recorded["metrics"]["logistic baseline"]["pr_auc"],
                                    "rescored_pr_auc": float(average_precision_score(y_all, full))}
-    assert abs(checks["logistic baseline"]["rescored_pr_auc"] - checks["logistic baseline"]["recorded_pr_auc"]) < 1e-6
+    assert abs(checks["logistic baseline"]["rescored_pr_auc"] - checks["logistic baseline"]["recorded_pr_auc"]) \
+        < BASELINE_TOLERANCE, f"logistic baseline: re-scored PR-AUC does not match its recorded value: {checks}"
     scores["logistic baseline"] = full[rows.numpy()]
 
     for variant, name in ADP_NAMES.items():
