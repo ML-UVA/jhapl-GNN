@@ -181,14 +181,17 @@ def report(config):
         cells = ["{:.3f} ± {:.3f} ({:.3f})".format(*spread(grid(m, k))) for k in METRICS]
         lines.append(f"| {m} | " + " | ".join(cells) + " |")
 
-    lines += ["", "PR-AUC lift per fold (mean over seeds), and its mean ± std across folds:", "",
-              "| Model | " + " | ".join(f"Test block {f}" for f in range(len(results))) + " | Mean ± std |",
-              "|---" * (len(results) + 2) + "|",
-              "| *positive rate* | " + " | ".join(f"{positive_rate(row[0]):.2%}" for row in results) + " | |"]
+    lines += ["", "PR-AUC lift per fold (mean over seeds), with lift and ROC-AUC mean ± std across folds:", "",
+              "| Model | " + " | ".join(f"Test block {f}" for f in range(len(results)))
+              + " | Lift mean ± std | ROC-AUC mean ± std |",
+              "|---" * (len(results) + 3) + "|",
+              "| *positive rate* | " + " | ".join(f"{positive_rate(row[0]):.2%}" for row in results) + " | | |"]
     for m in MODELS:
         per_fold = np.mean(grid(m, "lift"), axis=1)
+        roc = np.mean(grid(m, "roc_auc"), axis=1)
         lines.append(f"| {m} | " + " | ".join(f"{v:.2f}" for v in per_fold)
-                     + f" | {per_fold.mean():.2f} ± {per_fold.std(ddof=1):.2f} |")
+                     + f" | {per_fold.mean():.2f} ± {per_fold.std(ddof=1):.2f}"
+                     + f" | {roc.mean():.3f} ± {roc.std(ddof=1):.3f} |")
 
     seen = config["cv"]["seen_test_block"]
     k = len(results)

@@ -69,6 +69,9 @@ def test_cv_end_to_end(finished, tmp_path):
     assert all(m in text for m in cv.MODELS)
     assert "4 unseen folds" in text and text.count("| GNN (dense training) − ") == 4
     assert "PR-AUC lift" in text and "*positive rate*" in text
+    roc = np.mean([[r["metrics"]["logistic baseline"]["roc_auc"] for r in row] for row in results], axis=1)
+    line = [l for l in text.splitlines() if l.startswith("| logistic baseline |")][1]  # the per-fold table
+    assert line.split("|")[-2].strip() == f"{roc.mean():.3f} ± {roc.std(ddof=1):.3f}"
     for row in results:
         for r in row:
             rate = r["metrics"]["random"]["positives"] / r["metrics"]["random"]["rows"]

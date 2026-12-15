@@ -11,6 +11,7 @@
 *.json
 !config.json
 !config_full.json
+!config_cv_cap150.json
 *.pth
 *.npy
 /cache_spatial
