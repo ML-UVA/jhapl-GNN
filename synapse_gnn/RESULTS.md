@@ -68,6 +68,9 @@ GPU for each run (from SLURM records; the six runs first placed on GTX 1080 Ti n
 | 13 | 4 | 1 | 7174640_13 | adriatic01 | Quadro RTX 4000 | 10:22 |
 | 14 | 4 | 2 | 7174640_14 | jaguar02 | A16 | 9:02 |
 
+## ADP model (option ii): code versions
+The ADP runs (`synapse_gnn/adp_cv.py`) record the commit they ran on, the merge of `fix/adp-cv` into `fix/spatial-split`. Their Euclidean rows do not retrain: they re-score the cap-150 checkpoints trained at `adb40ae`. Before using them, every run re-scores each checkpoint on all test rows and stops unless its PR-AUC is within 0.002 of the value recorded at `adb40ae` (GPU sums are not bit-reproducible), and the refitted logistic baseline within 1e-6. Tests shift each recorded value just past its tolerance and expect the run to stop.
+
 ## Single-split test metrics
 This run picked its checkpoint on balanced val ROC-AUC. Later runs use real-rate val PR-AUC, so reproduce it at its own commit.
 
@@ -127,7 +130,8 @@ An earlier version (`outputs/block_split/full_euc/splits`) applied the buffer to
 - **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges (the Euclidean candidate edges are never message edges). Compare the baseline with the "GNN, no message edges" row.
 - **Message graph density differs.** The single-split run trains with 0.25 message edges per neuron but is evaluated with 2.27, about 9x more. The "dense" training variant in the cross-validation fixes this (2.23 per neuron).
 - **The chosen epoch is partly noise.** In the single-split run, val ROC-AUC moved by 0.004 on average from one epoch to the next (up to 0.013), and balanced val PR-AUC by 0.005 (up to 0.014). From epoch 14 on, both had a standard deviation of about 0.004, with no clear trend. Part of this is the random val sample; later runs validate on a fixed set of all val candidate pairs.
-- **Noisy negatives in GNN training.** Negatives are random candidates, so about 1.6% of them are real synapses. The baselines exclude these.
+- **Noisy negatives in GNN training.** Every GNN (Euclidean and ADP) draws its training negatives uniformly from the train candidates, without removing known synapses or the current step's message edges, so about 1.6% of them are real synapses (label noise; measured shares in the ADP section). Scoring is not affected: every scored pair keeps its true label. The noise is expected to lower the GNN scores, not raise them. The baselines exclude known synapses from their negatives.
 
 ## Future work
+- **Clean training negatives in both models.** Draw negatives only from candidates that are not known synapses, in the Euclidean and the ADP GNN alike (changing one only would confound the ADP comparison). Needs retraining both.
 - **ADP edges as the message graph (option i).** Pass messages over every ADP edge inside a split, instead of over known synapses. Not run: a train split has 40 to 61 million directed ADP edges (about 1,000 to 1,600 per neuron, against 2 to 3 synapse messages), so the second GraphConv layer alone would hold about 61M x 64 floats = 16 GB of messages before backpropagation. That needs a 40 GB or larger GPU (A40, A100, H100) or neighbour sampling, which would change training.
