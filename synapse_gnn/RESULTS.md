@@ -1,6 +1,39 @@
 # Results: leak-free block split
 
-## 5-fold blocked cross-validation
+## 5-fold blocked cross-validation, 150-epoch cap (main result)
+Same splits, protocol and models as the 50-epoch run below; only `training.epochs` (50 -> 150) and `cv.out_dir` differ (`synapse_gnn/config_cv_cap150.json`). Runs: `sbatch --export=ALL,CONFIG=synapse_gnn/config_cv_cap150.json scripts/cv_run.slurm` (job 7174901, commit `adb40ae`); table from `python -m synapse_gnn.cv --config synapse_gnn/config_cv_cap150.json report`, saved in `outputs/block_split/cv_cap150/cv_table.md`.
+
+**No run hit the cap.** All 45 trained models (5 folds x 3 seeds x 3 variants) stopped early; the longest ran 85 epochs and the latest chosen epoch was 75 (dense 19-75, no message edges 13-54, current 14-58).
+
+| Model | Test block 0 | Test block 1 | Test block 2 | Test block 3 | Test block 4 | Lift mean ± std | ROC-AUC mean ± std |
+|---|---|---|---|---|---|---|---|
+| *positive rate* | 1.22% | 1.97% | 1.75% | 1.84% | 1.55% | | |
+| GNN (current training) | 9.47 | 10.08 | 10.25 | 11.93 | 11.91 | 10.73 ± 1.13 | 0.840 ± 0.016 |
+| GNN (dense training) | 9.71 | 10.74 | 10.53 | 12.38 | 12.70 | 11.21 ± 1.28 | 0.842 ± 0.015 |
+| trained without message edges | 9.70 | 10.34 | 10.57 | 12.12 | 12.17 | 10.98 ± 1.11 | 0.840 ± 0.015 |
+| logistic baseline | 8.18 | 8.55 | 8.29 | 9.47 | 9.69 | 8.83 ± 0.69 | 0.815 ± 0.012 |
+| soma distance only | 1.50 | 1.35 | 1.38 | 1.37 | 1.44 | 1.41 ± 0.06 | 0.589 ± 0.009 |
+| axon length only | 6.41 | 7.43 | 7.29 | 8.18 | 8.12 | 7.49 ± 0.72 | 0.763 ± 0.024 |
+| random | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 ± 0.00 | 0.500 ± 0.000 |
+
+Cells: PR-AUC lift per fold (mean over 3 seeds); last two columns are mean ± std across folds.
+
+Paired PR-AUC differences, same fold and seed: mean ± std over folds (std over seeds). Without block 2 = the 4 folds whose test block the single-split run never scored.
+
+| Comparison | All 5 folds | First better | Without block 2 | First better |
+|---|---|---|---|---|
+| GNN (dense) − trained without message edges | +0.004 ± 0.004 (0.005) | 4 of 5 | +0.005 ± 0.004 (0.005) | 4 of 4 |
+| GNN (dense) − logistic baseline | +0.040 ± 0.013 (0.003) | 5 of 5 | +0.041 ± 0.015 (0.003) | 4 of 4 |
+| GNN (dense) − GNN (current training) | +0.008 ± 0.004 (0.003) | 5 of 5 | +0.009 ± 0.005 (0.004) | 4 of 4 |
+| GNN (dense) − soma distance only | +0.165 ± 0.039 (0.003) | 5 of 5 | +0.166 ± 0.045 (0.003) | 4 of 4 |
+| trained without message edges − logistic baseline | +0.036 ± 0.011 (0.003) | 5 of 5 | +0.035 ± 0.012 (0.003) | 4 of 4 |
+
+- **The GNN beats the logistic baseline in all 5 folds** (lift 11.2 against 8.8), with or without block 2.
+- **Message passing over known nearby synapses still adds almost nothing.** Dense minus no-message is +0.004, smaller than the seed-to-seed spread (0.005). The report flags this row as a changed conclusion only because of its "wins in every fold" rule: without block 2 dense wins 4 of 4, with it 4 of 5 (block 2 lift 10.53 against 10.57). Neither the sign nor the size changes.
+- **The cap barely mattered.** Against the 50-epoch run, mean lift moved by +0.13 (current), +0.04 (dense), +0.04 (no message edges); the logistic and single-feature baselines are identical (they do not train epochs).
+- GPUs: A16 (jaguar02) for tasks 0, 5, 9, 14; Quadro RTX 4000 (jaguar05, adriatic01) for the other 11.
+
+## 5-fold blocked cross-validation, 50-epoch cap (superseded by the run above)
 Fold f tests block f and validates on block f+1 (mod 5); each fold has its own buffered split, all five passing `scripts/verify_split.py` (job 7174639). Every run selects its checkpoint on val PR-AUC over all val candidate pairs. Within a fold, all 7 models and all 3 seeds score the same test rows (checked by hash). Runs: `sbatch scripts/cv_split.slurm`, then `scripts/cv_run.slurm` on commit `07af8f1`; table from `python -m synapse_gnn.cv report` (report code `623d6d1`), saved in `outputs/block_split/cv/cv_table.md`.
 
 Runs on commit `07af8f1`, 5 folds x 3 seeds. Cells: mean ± std over folds (std over seeds). PR-AUC depends on each test block's positive rate, so compare across folds with lift (PR-AUC / positive rate; random = 1).
