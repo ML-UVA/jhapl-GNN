@@ -6,9 +6,11 @@ import torch
 import torch.nn.functional as F
 from sklearn.metrics import average_precision_score, roc_auc_score
 
-from synapse_gnn.evaluation.scoring import assign_folds, build_rows, score_gnn
+from synapse_gnn.data.spatial_split import pair_keys
+from synapse_gnn.evaluation.scoring import assign_folds, build_rows, score_gnn, score_gnn_adp
 
 VARIANTS = ("sampled", "dense", "no_messages")
+ADP_VARIANTS = ("adp", "adp_no_messages")  # trained by synapse_gnn.adp_cv, never by cv.py
 EVAL_SEED = 0  # fixes which pairs are in which scoring fold; independent of the training seed
 
 def get_random_subgraph(edge_index_cpu, candidates_cpu, num_nodes_total, weights_cpu=None, sample_size=6000):
@@ -107,7 +109,14 @@ def train_step(model, x_global, edge_index_train, cands_train, optimizer, device
     loss.backward(); optimizer.step()
     return loss.item()
 
-def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages):
+def negative_noise(negatives, pos, messages, n):
+    """(known, message, drawn): how many drawn negatives are known train synapses, how many are
+    this step's message edges, and how many were drawn. Only counts; never changes the draw."""
+    keys = pair_keys(negatives, n)
+    return (int(torch.isin(keys, pair_keys(pos, n)).sum()), int(torch.isin(keys, pair_keys(messages, n)).sum()),
+            keys.numel())
+
+def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages, noise=None):
     """One step on ALL train neurons, set up exactly like the evaluation.
 
     A random half of the train synapses are message edges and the targets come from
@@ -123,9 +132,41 @@ def full_region_step(model, x, pos, cands, optimizer, num_targets, use_messages)
     k = target_pos.size(1)
     # Like train_step, negatives are random candidates, so about 1.6% of them are real synapses.
     target_neg = cands[:, torch.randint(cands.size(1), (k,), device=cands.device)]
+    if noise is not None:
+        noise.append(negative_noise(target_neg, pos, messages, x.size(0)))
 
     z = model.encode(x, messages)
     logits = model.decode(z, torch.cat([target_pos, target_neg], dim=1))
+    labels = torch.cat([torch.ones(k, device=x.device), torch.zeros(k, device=x.device)])
+    loss = F.binary_cross_entropy_with_logits(logits, labels)
+    loss.backward()
+    optimizer.step()
+    return loss.item()
+
+def adp_region_step(model, x, pos, adp, optimizer, num_targets, use_messages, noise=None):
+    """full_region_step for the ADP model (option ii).
+
+    The message edges are drawn exactly as in full_region_step (a random half of the train
+    synapses), each weighted by adp.msg_weight (1 + s, or 1.0 without an ADP value). Targets
+    are the other half's synapses that have an ADP value, and negatives are candidates that
+    have one, so every target gets its s in the decoder.
+    """
+    model.train()
+    optimizer.zero_grad()
+    perm = torch.randperm(pos.size(1), device=pos.device)
+    half = pos.size(1) // 2
+    msg_idx = perm[half:] if use_messages else perm[:0]
+    target_idx = perm[:half]
+    target_idx = target_idx[~torch.isnan(adp.pos_s[target_idx])][:num_targets]
+    k = target_idx.numel()
+    neg_idx = torch.randint(adp.cands.size(1), (k,), device=pos.device)
+    target_s = torch.cat([adp.pos_s[target_idx], adp.cand_s[neg_idx]])
+    assert not torch.isnan(target_s).any(), "a training target has no ADP value"
+    if noise is not None:
+        noise.append(negative_noise(adp.cands[:, neg_idx], pos, pos[:, msg_idx], x.size(0)))
+
+    z = model.encode(x, pos[:, msg_idx], edge_weight=adp.msg_weight[msg_idx])
+    logits = model.decode(z, torch.cat([pos[:, target_idx], adp.cands[:, neg_idx]], dim=1), explicit_weight=target_s)
     labels = torch.cat([torch.ones(k, device=x.device), torch.zeros(k, device=x.device)])
     loss = F.binary_cross_entropy_with_logits(logits, labels)
     loss.backward()
@@ -136,10 +177,12 @@ def checkpoint_path(train_data, config):
     """Where run_training saves the best model, named after the graph it was trained on."""
     graph_type = config["paths"]["input_nx_graph"]
     weight_tag = "_with_continuous_weights" if train_data.edge_attr is not None else ""
+    if config["training"].get("variant") in ADP_VARIANTS:
+        weight_tag = "_adp_weights"
     thresh_nm = config["graph_generation"]["spatial_threshold_nm"]
     return os.path.join(config["paths"]["model_out"], f"best_model_{graph_type}{weight_tag}_{thresh_nm}nm.pth")
 
-def run_training(model, train_data, val_data, config, device):
+def run_training(model, train_data, val_data, config, device, adp=None):
     """
     Trains on train_data. val_data picks the checkpoint and triggers early stopping,
     so it must never be the test split.
@@ -149,34 +192,58 @@ def run_training(model, train_data, val_data, config, device):
                    Message edges per neuron are about 9x sparser than at evaluation.
       dense        all train neurons, with evaluation-like density (full_region_step).
       no_messages  same batches as dense, but the model never sees a synapse.
+      adp / adp_no_messages  dense with ADP weights (adp_region_step); needs adp, a dict of
+                   AdpSplit for "train" and "val". Val is scored on pairs with an ADP value only.
 
     The checkpoint with the highest val PR-AUC over every val candidate pair (real synapse
     rate) wins. Writes training_log.csv and training_summary.json next to the checkpoint.
     """
     cfg = config["training"]
     variant = cfg["variant"]
-    assert variant in VARIANTS, f"unknown training.variant '{variant}'"
-    use_messages = variant != "no_messages"
+    assert variant in VARIANTS + ADP_VARIANTS, f"unknown training.variant '{variant}'"
+    is_adp = variant in ADP_VARIANTS
+    assert is_adp == (adp is not None), "ADP variants need adp inputs, and only they take them"
+    use_messages = variant not in ("no_messages", "adp_no_messages")
     cols = config["architecture"]["selected_features"]
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg["learning_rate"])
     x = train_data.x[:, cols].to(device)
     weights = train_data.edge_attr.squeeze(-1) if train_data.edge_attr is not None else None
 
+    noise = []  # (known, message, drawn) per step, for the region steps; sampled does not log it
     if variant == "sampled":
         def step():
             return train_step(model, x, train_data.edge_label_index, train_data.edge_index, optimizer, device,
                               weights_train=weights, node_sample_size=cfg["train_node_sample_size"])
+    elif is_adp:
+        assert weights is None, "ADP weights come from adp, not edge_attr"
+        pos = train_data.edge_label_index.to(device)
+        train_adp = type(adp["train"])(**{k: v.to(device) for k, v in vars(adp["train"]).items()})
+
+        def step():
+            return adp_region_step(model, x, pos, train_adp, optimizer, cfg["targets_per_step"], use_messages,
+                                   noise=noise)
     else:
         assert weights is None, f"variant '{variant}' does not use edge weights"
         pos, cands = train_data.edge_label_index.to(device), train_data.edge_index.to(device)
 
         def step():
-            return full_region_step(model, x, pos, cands, optimizer, cfg["targets_per_step"], use_messages)
+            return full_region_step(model, x, pos, cands, optimizer, cfg["targets_per_step"], use_messages,
+                                    noise=noise)
 
     # Fixed rows and folds: every epoch, model and seed is validated on the same task.
     val_pairs, val_labels = build_rows(val_data)
     val_fold = assign_folds(val_labels, EVAL_SEED)
     val_y = val_labels.numpy()
+    if is_adp:
+        val_rows, val_s = adp_rows(adp["val"], val_data, val_pairs)
+        val_y = val_y[val_rows.numpy()]
+
+        def score_val():
+            return score_gnn_adp(model, val_data, val_pairs, val_fold, val_rows, cols, device, use_messages,
+                                 adp["val"].msg_weight, val_s)
+    else:
+        def score_val():
+            return score_gnn(model, val_data, val_pairs, val_fold, cols, device, use_messages)
 
     model_path = checkpoint_path(train_data, config)
     model_out = config["paths"]["model_out"]
@@ -190,7 +257,7 @@ def run_training(model, train_data, val_data, config, device):
     for epoch in range(1, cfg["epochs"] + 1):
         epoch_start = time.perf_counter()
         loss = sum(step() for _ in range(cfg["steps_per_epoch"])) / cfg["steps_per_epoch"]
-        scores = score_gnn(model, val_data, val_pairs, val_fold, cols, device, use_messages)
+        scores = score_val()
         roc_auc, pr_auc = roc_auc_score(val_y, scores), average_precision_score(val_y, scores)
         is_best = pr_auc > best_pr_auc
         seconds = time.perf_counter() - epoch_start
@@ -211,7 +278,24 @@ def run_training(model, train_data, val_data, config, device):
     summary = {"variant": variant, "chosen_epoch": best_epoch, "chosen_by": "highest real-rate val PR-AUC",
                "val_pr_auc": float(best_pr_auc), "epochs_run": epoch, "stop_reason": stop_reason,
                "training_seconds": round(time.perf_counter() - train_start, 1)}
+    if noise:
+        # Negatives are drawn without removing known synapses; these shares say how often that happened.
+        known, message, drawn = (sum(c) for c in zip(*noise))
+        summary.update(negatives_drawn=drawn, negatives_known_synapse_share=known / drawn,
+                       negatives_message_edge_share=message / drawn)
     with open(os.path.join(model_out, "training_summary.json"), "w") as f:
         json.dump(summary, f, indent=2)
     print(json.dumps(summary, indent=2))
     return model_path
+
+
+def adp_rows(adp_split, data, pairs):
+    """(rows, s): which of a region's full rows have an ADP value, and their s, in row order."""
+    n = data.x.size(0)
+    keys = pair_keys(adp_split.cands, n)
+    order = torch.argsort(keys)
+    keys, s = keys[order], adp_split.cand_s[order]
+    q = pair_keys(pairs, n)
+    i = torch.searchsorted(keys, q).clamp(max=max(keys.numel() - 1, 0))
+    rows = keys[i] == q
+    return rows, s[i[rows]]
