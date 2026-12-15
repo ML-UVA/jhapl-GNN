@@ -29,7 +29,7 @@ Paired PR-AUC differences, same fold and seed: mean ± std over folds (std over 
 | trained without message edges − logistic baseline | +0.036 ± 0.011 (0.003) | 5 of 5 | +0.035 ± 0.012 (0.003) | 4 of 4 |
 
 - **The GNN beats the logistic baseline in all 5 folds** (lift 11.2 against 8.8), with or without block 2.
-- **Message passing over known nearby synapses still adds almost nothing.** Dense minus no-message is +0.004, smaller than the seed-to-seed spread (0.005). The report flags this row as a changed conclusion only because of its "wins in every fold" rule: without block 2 dense wins 4 of 4, with it 4 of 5 (block 2 lift 10.53 against 10.57). Neither the sign nor the size changes.
+- **Message passing over known nearby synapses: no measurable effect** (+0.004, within seed spread; block 2 differs by 0.04 lift). Dense minus no-message is +0.004 PR-AUC against a seed-to-seed spread of 0.005; dense is ahead in the 4 folds without block 2 and behind in block 2 (lift 10.53 against 10.57). The report's "conclusion changes" flag on this row comes only from that one fold.
 - **The cap barely mattered.** Against the 50-epoch run, mean lift moved by +0.13 (current), +0.04 (dense), +0.04 (no message edges); the logistic and single-feature baselines are identical (they do not train epochs).
 - GPUs: A16 (jaguar02) for tasks 0, 5, 9, 14; Quadro RTX 4000 (jaguar05, adriatic01) for the other 11.
 
