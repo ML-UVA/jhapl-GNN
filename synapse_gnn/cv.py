@@ -51,11 +51,19 @@ def fold_config(config, fold, seed=None, variant=None):
     return c
 
 
-def git_state():
-    """Commit hash, with '-dirty' if any tracked file of the package differs from it."""
+# Files that change what a run computes. Docs (README.md, RESULTS.md) are left out, so editing them
+# does not mark runs dirty; the repo-root config.py is not used by the package and is left out too.
+CODE_PATHS = (":(glob)synapse_gnn/**/*.py", ":(glob)synapse_gnn/**/*.json",
+              ":(glob)scripts/*.py", ":(glob)scripts/*.slurm")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def git_state(root=REPO_ROOT):
+    """Commit hash, with '-dirty' if any tracked code or config file differs from it."""
     def git(*args):
-        return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.strip()
-    return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain", "-uno", "synapse_gnn") else "")
+        return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True,
+                              check=True).stdout.strip()
+    return git("rev-parse", "HEAD") + ("-dirty" if git("status", "--porcelain", "-uno", "--", *CODE_PATHS) else "")
 
 
 def rows_digest(pairs, labels, fold):

@@ -1,12 +1,38 @@
 """Cross-validation: fold layout, same test rows for everyone, and the mean/std arithmetic."""
 import copy
 import json
+import subprocess
 
 import numpy as np
 import pytest
 
 from synapse_gnn import cv
 from synapse_gnn.data import spatial_split as ss
+
+
+def test_git_state_is_dirty_for_code_and_config_but_not_docs(tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+    files = ["synapse_gnn/RESULTS.md", "synapse_gnn/README.md", "synapse_gnn/.gitignore", "config.py",
+             "synapse_gnn/cv.py", "synapse_gnn/data/adp.py", "synapse_gnn/config.json", "scripts/x.py",
+             "scripts/x.slurm"]
+    for f in files:
+        (tmp_path / f).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / f).write_text("v1\n")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-qm", "init")
+    clean = cv.git_state(str(tmp_path))
+    assert "dirty" not in clean and len(clean) == 40
+
+    for f in files:
+        (tmp_path / f).write_text("v2\n")
+        dirty = cv.git_state(str(tmp_path)).endswith("-dirty")
+        assert dirty == (f.endswith((".py", ".json", ".slurm")) and f != "config.py"), f
+        git("checkout", "--", f)
+    (tmp_path / "synapse_gnn" / "new.py").write_text("untracked\n")
+    assert cv.git_state(str(tmp_path)) == clean
 
 
 def test_every_block_is_tested_once_and_val_never_equals_test(config):
