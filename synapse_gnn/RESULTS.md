@@ -1,5 +1,13 @@
 # Results: leak-free block split
 
+## Summary
+All numbers below come from 5 blocked folds x 3 seeds, with no neuron, synapse or candidate pair shared between train, val and test, and the checkpoint picked on val.
+- **The GNN beats the logistic baseline** in all 5 folds: PR-AUC lift 11.2 against 8.8 on all test candidate pairs.
+- **ADP information helps**: on the test pairs that have an ADP value, the ADP GNN beats the Euclidean GNN by +0.078 PR-AUC in all 5 folds (lift 10.1 against 7.3). The ADP value alone, untrained, beats the Euclidean GNN on PR-AUC.
+- **Message passing over known synapses helps in neither model**: Euclidean dense minus no-message +0.004 (within seed spread); ADP GNN minus ADP decoder-only -0.003.
+- **Axon length carries most of the Euclidean GNN**: shuffling it among test neurons removes 85% of its PR-AUC.
+- Leaving out block 2 (scored before the CV) changes no conclusion.
+
 ## 5-fold blocked cross-validation, 150-epoch cap (main result)
 Same splits, protocol and models as the 50-epoch run below; only `training.epochs` (50 -> 150) and `cv.out_dir` differ (`synapse_gnn/config_cv_cap150.json`). Runs: `sbatch --export=ALL,CONFIG=synapse_gnn/config_cv_cap150.json scripts/cv_run.slurm` (job 7174901, commit `adb40ae`); table from `python -m synapse_gnn.cv --config synapse_gnn/config_cv_cap150.json report`, saved in `outputs/block_split/cv_cap150/cv_table.md`.
 
@@ -144,6 +152,27 @@ No conclusion changes without block 2, on raw PR-AUC or on lift.
 
 ### Code versions
 The ADP runs (`synapse_gnn/adp_cv.py`) record the commit they ran on, the merge of `fix/adp-cv` into `fix/spatial-split`. Their Euclidean rows do not retrain: they re-score the cap-150 checkpoints trained at `adb40ae`. Before using them, every run re-scores each checkpoint on all test rows and stops unless its PR-AUC is within 0.002 of the value recorded at `adb40ae` (GPU sums are not bit-reproducible), and the refitted logistic baseline within 1e-6. Tests shift each recorded value just past its tolerance and expect the run to stop.
+
+## Feature importance: dense Euclidean GNN (cap-150 checkpoints)
+For each fold and seed, `scripts/feature_importance.py` re-scores the dense checkpoint on all test candidate pairs exactly as the CV did, checks the PR-AUC against the recorded one (largest gap 8e-8), then shuffles one input feature among the test neurons only and scores again, 3 times per feature. Message edges, other neurons and scored rows stay unchanged. Runs: `sbatch scripts/feature_importance.slurm` (job 7204074, commit `a239ba8`, clean), then `scripts/feature_importance.py report`; table saved in `outputs/block_split/feature_importance_cap150/feature_importance_table.md`.
+
+Drop = unshuffled PR-AUC minus PR-AUC with that feature shuffled. Unshuffled PR-AUC: 0.188 ± 0.042. Cells: mean ± std over folds (std over seeds); per fold: mean over seeds.
+
+| Feature | PR-AUC drop | Drop / PR-AUC | Test block 0 | Test block 1 | Test block 2 | Test block 3 | Test block 4 | Largest drop in |
+|---|---|---|---|---|---|---|---|---|
+| axon length | +0.160 ± 0.039 (0.003) | 84.7% | +0.097 | +0.180 | +0.156 | +0.198 | +0.170 | 5 of 5 folds |
+| spine count | +0.042 ± 0.011 (0.011) | 22.6% | +0.033 | +0.052 | +0.027 | +0.050 | +0.047 | 0 of 5 |
+| apical dendrite length | +0.034 ± 0.014 (0.010) | 17.3% | +0.015 | +0.048 | +0.026 | +0.046 | +0.035 | 0 of 5 |
+| basal dendrite length | +0.029 ± 0.009 (0.006) | 15.5% | +0.018 | +0.027 | +0.025 | +0.032 | +0.043 | 0 of 5 |
+| total spine volume | +0.021 ± 0.008 (0.009) | 10.9% | +0.013 | +0.033 | +0.013 | +0.023 | +0.021 | 0 of 5 |
+| max axon reach | +0.018 ± 0.005 (0.003) | 9.4% | +0.011 | +0.018 | +0.018 | +0.026 | +0.018 | 0 of 5 |
+| max dendrite reach | +0.014 ± 0.003 (0.003) | 7.5% | +0.010 | +0.017 | +0.014 | +0.015 | +0.015 | 0 of 5 |
+| soma volume | +0.002 ± 0.001 (0.001) | 1.4% | +0.003 | +0.003 | +0.002 | +0.002 | +0.003 | 0 of 5 |
+
+- **Axon length carries most of the model.** Shuffling it removes 85% of the PR-AUC (0.188 to about 0.028, near the 1.7% mean positive rate), in every fold, 3.8x the second-largest drop. This matches the single-feature baseline: axon length alone reaches lift 7.5 of the GNN's 11.2.
+- **Every other feature matters a little**; soma volume barely at all (+0.002).
+- **Drops do not add up** (their sum, 0.32, exceeds the PR-AUC), and correlated features share credit: shuffling one leaves its correlate in place (for example axon length and max axon reach), so each looks less important than the pair. This measures what the trained model relies on, not what causes synapses.
+- Only the Euclidean dense model was measured; the ADP models were not.
 
 ## Single-split test metrics
 This run picked its checkpoint on balanced val ROC-AUC. Later runs use real-rate val PR-AUC, so reproduce it at its own commit.
