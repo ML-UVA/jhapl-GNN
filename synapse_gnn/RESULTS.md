@@ -101,7 +101,48 @@ GPU for each run (from SLURM records; the six runs first placed on GTX 1080 Ti n
 | 13 | 4 | 1 | 7174640_13 | adriatic01 | Quadro RTX 4000 | 10:22 |
 | 14 | 4 | 2 | 7174640_14 | jaguar02 | A16 | 9:02 |
 
-## ADP model (option ii): code versions
+## ADP model (option ii): 5-fold blocked cross-validation
+Same splits, folds, seeds, checkpoint selection (val PR-AUC), two-fold scoring and max over both directions as the cap-150 run above. Runs: `sbatch scripts/adp_prep.slurm` (job 7176728), `scripts/adp_run.slurm` (job 7176729, 15 tasks, all on commit `37f583a`, clean), `python -m synapse_gnn.adp_cv report` (job 7176731); table saved in `outputs/block_split/adp_cv/adp_table.md`. All 30 ADP models stopped early (longest 84 epochs).
+
+ADP is a value s for each neuron pair (from `adp_data.pkl`: 57,313,546 directed entries, 52,400,834 unordered pairs). The models:
+- **ADP GNN**: the dense Euclidean GNN's setup (messages over half the known synapses), but each message edge is weighted 1 + s (1.0 if the pair has no ADP value), and the decoder also gets s for the scored pair.
+- **ADP decoder-only**: the same model with no message edges; the decoder still gets s.
+- **ADP value alone**: pairs ranked by s, no training.
+- **Euclidean GNN (dense)** and **Euclidean no-message**: the cap-150 checkpoints, not retrained, re-scored on these rows (see code versions below).
+
+**Rows.** Every model is scored on the same rows: the test candidate pairs that also have an ADP value ("shared" pairs). They are richer in synapses than all candidate pairs (2.37% to 3.09% against 1.22% to 1.97%), so lift on them is lower for every model and is not comparable with the tables above. Compare rows within this table.
+
+| Model | Test block 0 | Test block 1 | Test block 2 | Test block 3 | Test block 4 | Lift, 5 folds | Lift, without block 2 | ROC-AUC, 5 folds |
+|---|---|---|---|---|---|---|---|---|
+| *shared rows* | 1,481,170 | 1,643,644 | 1,584,188 | 1,520,613 | 1,389,117 | | | |
+| *positive rate* | 2.37% | 3.09% | 2.74% | 2.99% | 2.92% | | | |
+| *train message edges without ADP* | 7.5% | 8.7% | 9.6% | 9.1% | 7.5% | | | |
+| ADP GNN | 8.86 | 9.89 | 10.21 | 11.20 | 10.12 | 10.06 ± 0.84 | 10.02 ± 0.96 | 0.818 ± 0.016 |
+| ADP decoder-only | 8.95 | 9.97 | 10.35 | 11.39 | 10.16 | 10.16 ± 0.87 | 10.12 ± 1.00 | 0.817 ± 0.017 |
+| ADP value alone | 7.90 | 8.94 | 9.09 | 10.10 | 9.13 | 9.03 ± 0.78 | 9.02 ± 0.90 | 0.786 ± 0.019 |
+| Euclidean GNN (dense) | 5.95 | 7.43 | 7.31 | 8.24 | 7.44 | 7.28 ± 0.83 | 7.27 ± 0.96 | 0.795 ± 0.019 |
+| Euclidean no-message | 5.95 | 7.17 | 7.36 | 8.08 | 7.13 | 7.14 ± 0.77 | 7.08 ± 0.87 | 0.792 ± 0.019 |
+| logistic baseline | 5.06 | 5.98 | 5.83 | 6.37 | 5.75 | 5.80 ± 0.47 | 5.79 ± 0.55 | 0.767 ± 0.016 |
+| random | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 ± 0.00 | 1.00 ± 0.00 | 0.500 ± 0.000 |
+
+Cells: lift on the shared-set positive rate (PR-AUC / positive rate; random = 1), mean over 3 seeds per fold; then mean ± std across folds.
+
+Paired PR-AUC differences, same fold and seed: mean ± std over folds (std over seeds).
+
+| Comparison | What it tests | All 5 folds | First better | Without block 2 | First better |
+|---|---|---|---|---|---|
+| ADP GNN − Euclidean GNN (dense) | ADP information, same message edges | +0.078 ± 0.007 (0.004) | 5 of 5 | +0.078 ± 0.008 (0.003) | 4 of 4 |
+| ADP GNN − ADP decoder-only | ADP-weighted message passing | -0.003 ± 0.002 (0.004) | 0 of 5 | -0.003 ± 0.002 (0.004) | 0 of 4 |
+| ADP decoder-only − ADP value alone | what the model adds to the raw value | +0.032 ± 0.005 (0.003) | 5 of 5 | +0.031 ± 0.006 (0.003) | 4 of 4 |
+
+No conclusion changes without block 2, on raw PR-AUC or on lift.
+
+- **ADP information helps, by a lot.** The ADP GNN beats the Euclidean GNN by +0.078 PR-AUC in all 5 folds (lift 10.1 against 7.3), about 20x the seed-to-seed spread. ADP alone (lift 9.0, no training) already beats the trained Euclidean GNN in every fold on PR-AUC, though not on ROC-AUC (0.786 against 0.795).
+- **The model adds to the raw ADP value**: decoder-only minus ADP alone is +0.032, 5 of 5 folds. Node features and s together beat s alone.
+- **ADP-weighted message passing does not help.** Removing the message edges changes PR-AUC by -0.003 (the decoder-only model is ahead in all 5 folds, by less than the seed spread of 0.004). This matches the Euclidean result (dense minus no-message: +0.004 on all rows, +0.14 lift here). In neither model does passing messages over known synapses add measurable signal. Messages over the ADP graph itself (option i) were not tested; see Future work.
+- **Training negatives in the ADP models** are known synapses 2.73% to 2.87% of the time, and current message edges 1.36% to 1.43% (ADP GNN; 0% for decoder-only, which has no message edges). See Limitations.
+
+### Code versions
 The ADP runs (`synapse_gnn/adp_cv.py`) record the commit they ran on, the merge of `fix/adp-cv` into `fix/spatial-split`. Their Euclidean rows do not retrain: they re-score the cap-150 checkpoints trained at `adb40ae`. Before using them, every run re-scores each checkpoint on all test rows and stops unless its PR-AUC is within 0.002 of the value recorded at `adb40ae` (GPU sums are not bit-reproducible), and the refitted logistic baseline within 1e-6. Tests shift each recorded value just past its tolerance and expect the run to stop.
 
 ## Single-split test metrics
@@ -163,7 +204,7 @@ An earlier version (`outputs/block_split/full_euc/splits`) applied the buffer to
 - **The GNN sees more than the baseline.** It gets half the known synapses in the region as message edges (the Euclidean candidate edges are never message edges). Compare the baseline with the "GNN, no message edges" row.
 - **Message graph density differs.** The single-split run trains with 0.25 message edges per neuron but is evaluated with 2.27, about 9x more. The "dense" training variant in the cross-validation fixes this (2.23 per neuron).
 - **The chosen epoch is partly noise.** In the single-split run, val ROC-AUC moved by 0.004 on average from one epoch to the next (up to 0.013), and balanced val PR-AUC by 0.005 (up to 0.014). From epoch 14 on, both had a standard deviation of about 0.004, with no clear trend. Part of this is the random val sample; later runs validate on a fixed set of all val candidate pairs.
-- **Noisy negatives in GNN training.** Every GNN (Euclidean and ADP) draws its training negatives uniformly from the train candidates, without removing known synapses or the current step's message edges, so about 1.6% of them are real synapses (label noise; measured shares in the ADP section). Scoring is not affected: every scored pair keeps its true label. The noise is expected to lower the GNN scores, not raise them. The baselines exclude known synapses from their negatives.
+- **Noisy negatives in GNN training.** Every GNN (Euclidean and ADP) draws its training negatives uniformly from the train candidates, without removing known synapses or the current step's message edges, so some of them are real synapses (label noise). Measured share of training negatives that are known synapses, per fold: Euclidean models 1.54% to 1.79% (about half of those, 0.77% to 0.89%, are current message edges in the dense model); ADP models 2.73% to 2.87% (1.36% to 1.43% message edges in the ADP GNN). The ADP models draw from shared pairs, which are richer in synapses, so their negatives are noisier. The Euclidean runs did not log this; `scripts/negative_noise.py` (job 7204073, commit `a239ba8`, `outputs/block_split/negative_noise_cap150/`) computes the exact expectation of the uniform draw and replays the draws on CPU with each run's seed; the two agree within 0.03 percentage points (largest gap: fold 3, 1.62% expected against 1.60% replayed). Scoring is not affected: every scored pair keeps its true label. The noise is expected to lower the GNN scores, not raise them. The baselines exclude known synapses from their negatives.
 
 ## Future work
 - **Clean training negatives in both models.** Draw negatives only from candidates that are not known synapses, in the Euclidean and the ADP GNN alike (changing one only would confound the ADP comparison). Needs retraining both.
