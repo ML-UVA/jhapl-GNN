@@ -5,6 +5,11 @@ import torch
 import numpy as np
 from scipy.spatial import cKDTree
 
+# Two neurons are a candidate pair if their somas are at most this far apart. Fixed on
+# purpose: graph_generation.spatial_threshold_nm does NOT change it (it only names
+# output files), so runs with different thresholds use the same candidate graph.
+CANDIDATE_RADIUS_NM = 100_000
+
 def parse_args():
     parser = argparse.ArgumentParser(description="Generate Demo Euclidean Graph")
     parser.add_argument('--config', type=str, default="synapse_gnn/config.json")
@@ -22,7 +27,7 @@ def main(config_path=None):
         config = json.load(f)     
    
     CACHE_DIR = config["paths"]["data_dir"]
-    SPATIAL_THRESHOLD = 100000 # 100 microns
+    SPATIAL_THRESHOLD = CANDIDATE_RADIUS_NM
     
     PATH_X = os.path.join(CACHE_DIR, "x_features.pt")
     PATH_MAPPING = os.path.join(CACHE_DIR, "node_mapping.json")

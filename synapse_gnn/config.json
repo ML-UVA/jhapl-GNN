@@ -1,8 +1,10 @@
 {
+    "seed": 0,
     "paths": {
         "data_dir": "intermediate_outputs",
-        "model_out": "outputs/synapse_gnn/saved_models",
-        "visualization_output": "outputs/synapse_gnn/visualizations",
+        "split_dir": "outputs/block_split/demo_soma/splits",
+        "model_out": "outputs/block_split/demo_soma/models",
+        "visualization_output": "outputs/block_split/demo_soma/eval",
         "input_nx_graph": "euc_graph"
     },
     "graph_generation": {
@@ -14,14 +16,36 @@
         "make_undirected": true
     },
     "spatial_split": {
-        "train_cluster_size": 100,
-        "test_cluster_size": 25
+        "num_blocks": 3,
+        "val_block": 2,
+        "test_block": 1,
+        "buffer_nm": 5000,
+        "buffer_coords": [
+            "centroid",
+            "soma"
+        ],
+        "axis": null,
+        "positives_within_candidates": true,
+        "labels_path": "intermediate_outputs/synapses.pt"
     },
     "architecture": {
         "in_channels": 8,
         "hidden_dim": 128,
-        "selected_features": [0, 1, 2, 3, 4, 5, 6, 7],
-        "spatial_features": [8, 9, 10],
+        "selected_features": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+        ],
+        "spatial_features": [
+            8,
+            9,
+            10
+        ],
         "use_edge_weights": false
     },
     "training": {
@@ -29,12 +53,15 @@
         "learning_rate": 0.001,
         "steps_per_epoch": 100,
         "train_node_sample_size": 8000,
-        "validation_node_sample_size": 8000,
-        "validation_averaging_runs": 5,
-        "log_file_name": "gnn_training_log.txt"
+        "log_file_name": "gnn_training_log.txt",
+        "variant": "sampled",
+        "targets_per_step": 5
     },
     "evaluation": {
         "test_node_sample_size": 15000,
         "test_aggregation_runs": 5
+    },
+    "baseline": {
+        "max_train_pairs": 300000
     }
 }

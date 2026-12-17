@@ -49,6 +49,7 @@ def export_metrics(y_true, y_scores, config, train_data):
     with open(json_out, 'w') as f:
         json.dump(results, f, indent=4)
     print(f"\nFinal Metrics exported to: {json_out}")
+    return results
 
 
 @torch.no_grad()
@@ -118,4 +119,4 @@ def run_inductive_evaluation(model, model_path, train_data, test_data, config, d
         all_y_true.append(np.concatenate([np.ones(num_pos), np.zeros(neg_src.size(0))]))
 
     if all_y_true:
-        export_metrics(np.concatenate(all_y_true), np.concatenate(all_y_scores), config, train_data)
+        return export_metrics(np.concatenate(all_y_true), np.concatenate(all_y_scores), config, train_data)

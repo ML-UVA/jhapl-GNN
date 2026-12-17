@@ -10,6 +10,9 @@
 /processed_edges_dict
 *.json
 !config.json
+!config_full.json
+!config_cv_cap150.json
+!config_adp_cv.json
 *.pth
 *.npy
 /cache_spatial

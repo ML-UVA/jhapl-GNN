@@ -37,7 +37,7 @@ After running `python -m synapse_gnn`, the pipeline will automatically generate 
   * `__main__.py`: The primary execution script; run via `python -m synapse_gnn`.
   * `config.json`: Master configuration file.
   * `data/`: Loaders for ingesting PyTorch edge/weight tensors and logic for spatial geographic masking.
-  * `models/`: The GraphSAGE encoder and custom MLP decoder architectures.
+  * `models/`: The GraphConv encoder and custom MLP decoder architectures.
   * `training/`: Core training loops, BCE loss calculations, and subgraph samplers.
   * `evaluation/`: Inductive metric calculations and matplotlib visualizations.
 
@@ -68,8 +68,8 @@ The pipeline dynamically adapts to the provided data. If continuous edge weights
         "learning_rate": 0.001,
         "steps_per_epoch": 100,
         "train_node_sample_size": 8000,
-        "validation_averaging_runs": 5,
-        "validation_node_sample_size": 8000
+        "variant": "sampled",
+        "targets_per_step": 1100
     },
     "evaluation": {
         "test_node_sample_size": 25000,
@@ -85,8 +85,21 @@ The pipeline dynamically adapts to the provided data. If continuous edge weights
 ### 1. The Custom MLP Decoder
 Our architecture utilizes a custom Multi-Layer Perceptron (MLP) decoder rather than a standard dot-product decoder to fully leverage continuous physical data. While standard graph decoders utilize edge weights during message passing, they remain "blind" to that explicit data during the final prediction step. Our MLP decoder solves this by directly concatenating the learned morphological embeddings of the source and destination nodes with the raw continuous edge weight (when provided). This explicitly fuses learned neural morphology with the physical reality of the connection, ensuring optimal utilization of mesh-intersection data.
 
-### 2. Spatial Geographic Masking
-Unlike standard random node/edge splits, this pipeline utilizes spatial geographic masking to ensure that training and testing sets represent distinct, biologically dense, and physically separated regions of the brain volume. This guarantees the model learns universal biological morphological rules rather than memorizing local spatial neighborhoods (spatial leakage).
+### 2. Leak-Free Spatial Split
+`data/spatial_split.py` cuts the volume into `num_blocks` slabs of equal neuron count along its longest axis. `test_block` is test, `val_block` is validation, the rest is train. A neuron is kept only if its centroid and its soma are both in the same split's region and at least `buffer_nm / 2` from any boundary between two splits, so both centroids and somas are at least `buffer_nm` apart between splits. Synapses are deduplicated by unordered pair, and features are normalized with train neurons only. Every guarantee is asserted before anything is saved.
+
+* `python -m synapse_gnn --split_only --config <config>` builds the split from existing files. `--eval_only` re-evaluates a saved checkpoint.
+* `config.json` runs the 150-neuron demo (a smoke test, its metrics mean nothing). `config_full.json` runs the full volume.
+* Existing splits, models and metrics are never overwritten. Point `paths` at a new folder for a new run.
+* The candidate graph links neurons with somas within 100 um (`CANDIDATE_RADIUS_NM`). `spatial_threshold_nm` does not change it.
+
+`training.variant` selects `sampled` (original 8,000-neuron subgraphs), `dense` (all train neurons, with as many message edges per neuron as at evaluation) or `no_messages` (cross-validation only).
+
+5-fold blocked cross-validation (`cv.py`): `sbatch scripts/cv_split.slurm`, then `sbatch scripts/cv_run.slurm`, then `python -m synapse_gnn.cv report`.
+
+Validation picks the checkpoint (PR-AUC over every val candidate pair), and test is scored once. `evaluation/all_candidates.py` scores every candidate pair at the real synapse rate, in two folds so that no pair is scored while it is a message edge, and takes the max over both directions.
+
+Earlier results in this README and in `evals_*` come from the old nearest-neighbour split. In `cache_PT_Pipeline_EUC`, where it was measured, every test neuron was also in train and test picked the checkpoint, so do not compare those numbers directly with new ones.
 
 ### 3. Terabyte-Scale Memory Mitigation
 The pipeline uses dynamic subgraph sampling, fixed-size array pre-allocation, and chunked tensor processing to evaluate massive connectomics volumes (57+ million edges) without causing Out-of-Memory (OOM) crashes on standard GPU hardware.
@@ -95,17 +108,13 @@ The pipeline uses dynamic subgraph sampling, fixed-size array pre-allocation, an
 The data ingestion logic successfully parses and maps 18-digit JHU-APL node IDs while preserving `_0` and `_1` proofreading splits, ensuring perfect biological alignment with the feature matrix throughout the training process.
 
 
-### 🧪 Experimental Findings: Spatial Proximity vs. Physical Touch
+### 🧪 Experimental Findings: Euclidean vs. ADP
 
-While testing the custom MLP decoder, I ran an A/B test to see how the model performs with two different types of base graphs (using a 30,000nm spatial quarantine):
-1. **The ADP Graph:** Only connects neurons if they physically touch (based on mesh surface area).
-2. **The Euclidean Graph:** Connects any neurons within a 100µm radius of each other, regardless of direct contact.
+**Current result: leak-free 5-fold blocked cross-validation.** The volume is cut into 5 slabs with a 50 µm buffer between splits, checkpoints are picked on val, and every candidate pair is scored at the real synapse rate. Each comparison is 5 folds x 3 seeds, made within fold and seed.
+* **ADP information helps.** On the test pairs that have an ADP value (shared pairs), the ADP GNN beats the Euclidean GNN by +0.078 PR-AUC in 5 of 5 folds (PR-AUC lift 10.1 against 7.3). The gain comes mainly from giving the decoder the pair's ADP value as a per-pair input. Weighting the message edges by ADP adds nothing: the ADP GNN minus the same model without message edges is -0.003 PR-AUC.
+* **Message passing over known synapses has no measurable effect in either model.** Euclidean GNN with message edges minus without: +0.004 PR-AUC, within the seed-to-seed spread. ADP GNN: -0.003.
+* The message edges are known synapses (half of the train synapses in the region), not the Euclidean or ADP candidate edges. The candidate graph only decides which pairs are scored and drawn as negatives. Passing messages over every ADP edge was not tested.
 
-**The Results:**
-Surprisingly, the Euclidean graph performed better across the board. The Euclidean model reduced false positives by 39% relative to ADP (11,434 vs. 18,862)
+Full tables, per-fold numbers and limitations are in [`RESULTS.md`](RESULTS.md).
 
-**Potential reasons for why this happens:**
-* **Morphology is the Strongest Signal:** Because our MLP decoder explicitly looks at features like Axon Length and Soma Volume, simply knowing two neurons are in the same neighborhood is enough context. The model doesn't strictly need the surface-area overlap data to make an accurate prediction.
-* **More Neighborhood Context:** The ADP graph is pretty sparse because it strictly relies on physical touches. The Euclidean graph acts as a wide net, giving the GraphConv layers a much richer summary of the surrounding tissue during message passing.
-* **Forgiving of Pipeline Errors:** If the upstream mesh generation misses a tiny physical touch, the ADP graph drops that edge entirely. The Euclidean graph keeps it as a candidate, acting as a safety net.
-
+**Earlier A/B test (superseded).** An earlier comparison on the old split found the Euclidean graph better (39% fewer false positives, 11,434 against 18,862). That split placed the train and test clusters 30 µm on either side of the median synapse location (the 30,000 nm `spatial_threshold_nm` offset), so the clusters overlapped. In `cache_PT_Pipeline_EUC`, where it was measured, every test neuron was also in train, and test picked the checkpoint. That result, and the reasons given for it, do not hold under the leak-free split.
